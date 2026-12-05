@@ -1,0 +1,8 @@
+{
+  "name": "Nexo Contable Pro",
+  "description": "Gestión comercial multiusuario en red local con servidor Windows, turnos globales, inventario ilimitado, caja y reportes PDF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
