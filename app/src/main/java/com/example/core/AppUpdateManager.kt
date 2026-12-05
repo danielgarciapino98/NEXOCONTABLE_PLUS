@@ -388,7 +388,7 @@ class AppUpdateManager(
 
   companion object {
     const val GITHUB_OWNER = "danielgarciapino98"
-    const val GITHUB_REPO = "Nexocontable_descargas"
+    const val GITHUB_REPO = "NEXOCONTABLE_PRO_DESCARGAS"
     const val API_LATEST_URL = "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
     const val WEB_LATEST_URL = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
     const val RECHECK_INTERVAL_MS = 30L * 60L * 1000L
