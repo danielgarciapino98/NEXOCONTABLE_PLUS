@@ -1,4 +1,7 @@
 @echo off
+:: Asegurar que estamos en la rama main (usada por Google AI Studio)
+git checkout main 2>nul || git checkout -b main origin/main 2>nul
+
 :: Configurar idioma español para Git
 git config --global i18n.commit.encoding utf-8
 git config --global i18n.log.encoding utf-8
