@@ -38,6 +38,10 @@ import com.example.data.local.SaleWithItems
 import com.example.data.local.SessionPreferences
 import com.example.data.local.UserAccountEntity
 import com.example.data.local.WorkShiftEntity
+import com.example.data.remote.ServerExpenseDto
+import com.example.data.remote.ServerProductDto
+import com.example.data.remote.ServerSaleDto
+import com.example.data.remote.ServerUserDto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -143,10 +147,6 @@ class NexoRepository(
   private val invAuditDao = db.inventoryAuditDao()
   private val consumedTokenDao = db.consumedLicenseTokenDao()
   private val workShiftDao = db.workShiftDao()
-
-  companion object {
-    const val MAX_ACTIVE_PRODUCTS = 550
-  }
 
   val businessConfigFlow: Flow<BusinessConfigEntity?> = configDao.observeConfig()
   val usersFlow = userDao.observeAllUsers()
@@ -982,12 +982,6 @@ class NexoRepository(
       }
 
       if (existingId == null) {
-        val activeCount = productDao.countActiveProducts()
-        if (activeCount >= MAX_ACTIVE_PRODUCTS) {
-          throw BusinessRuleException(
-            "Límite de $MAX_ACTIVE_PRODUCTS productos activos alcanzado. Archiva productos en desuso o contacta al desarrollador para una actualización Plus."
-          )
-        }
         val entity = ProductEntity(
           code = cleanCode,
           name = cleanName,
@@ -1066,14 +1060,7 @@ class NexoRepository(
     db.withTransaction {
       val product = productDao.getById(productId) ?: throw BusinessRuleException("Producto no encontrado.")
       if (active == product.isActive) return@withTransaction
-      if (active) {
-        val activeCount = productDao.countActiveProducts()
-        if (activeCount >= MAX_ACTIVE_PRODUCTS) {
-          throw BusinessRuleException(
-            "Límite de $MAX_ACTIVE_PRODUCTS productos activos alcanzado. Archiva otro producto o contacta al desarrollador para una actualización Plus."
-          )
-        }
-      } else if (product.stock > 0.0001) {
+      if (!active && product.stock > 0.0001) {
         throw BusinessRuleException(
           "El producto tiene stock (${Formatters.formatQuantity(product.stock)}). Ajusta su existencia a 0 antes de archivarlo."
         )
@@ -2407,4 +2394,285 @@ class NexoRepository(
 
   suspend fun markUpdateVersionPostponed(versionCode: Int) =
     sessionPreferences.markUpdateVersionPostponed(versionCode)
+
+  // Server synchronization local cache helpers
+  suspend fun ensureServerBusinessConfig(
+    businessName: String,
+    ownerName: String,
+    currencyCode: String = "CUP",
+    currencySymbol: String = "CUP ",
+  ) {
+    val cleanBiz = businessName.trim().ifEmpty { "Nexo Contable Pro" }
+    val cleanOwner = ownerName.trim().ifEmpty { "Propietario" }
+    val installId = sessionPreferences.getOrCreateInstallationId()
+    val now = System.currentTimeMillis()
+    db.withTransaction {
+      val existing = configDao.getConfig()
+      if (existing == null) {
+        configDao.upsertConfig(
+          BusinessConfigEntity(
+            id = 1,
+            businessName = cleanBiz,
+            ownerName = cleanOwner,
+            currencyCode = currencyCode,
+            currencySymbol = currencySymbol,
+            dateFormatPattern = "dd/MM/yyyy",
+            reportHeaderInfo = "",
+            reportFooterNote = "Gracias por su preferencia",
+            initialCashBalanceCents = 0L,
+            installationId = installId,
+            trialStartedAt = now,
+            maxSeenTimestampMs = now,
+            updatedAt = now,
+          )
+        )
+        seedDefaultDenominationsIfEmpty(currencyCode)
+      } else if (existing.businessName != cleanBiz || existing.ownerName != cleanOwner) {
+        configDao.upsertConfig(
+          existing.copy(
+            businessName = cleanBiz,
+            ownerName = cleanOwner,
+            updatedAt = now,
+          )
+        )
+      }
+    }
+  }
+
+  suspend fun syncServerSessionUser(
+    username: String,
+    displayName: String,
+    role: String,
+  ) {
+    val cleanUser = username.trim()
+    val cleanName = displayName.trim().ifEmpty { cleanUser }
+    val cleanRole = role.trim().ifEmpty { "SELLER" }
+    val now = System.currentTimeMillis()
+    db.withTransaction {
+      val existing = userDao.findAnyByUsername(cleanUser)
+      if (existing != null) {
+        userDao.update(
+          existing.copy(
+            displayName = cleanName,
+            role = cleanRole,
+            isActive = true,
+          )
+        )
+      } else {
+        userDao.insert(
+          UserAccountEntity(
+            username = cleanUser,
+            displayName = cleanName,
+            role = cleanRole,
+            passwordHash = "server-auth",
+            passwordSalt = "server-auth",
+            isActive = true,
+            createdAt = now,
+          )
+        )
+      }
+    }
+    sessionPreferences.setLoggedInUser(cleanUser)
+  }
+
+  suspend fun clearServerSessionUser() {
+    sessionPreferences.setLoggedInUser(null)
+  }
+
+  suspend fun upsertSyncedUsers(serverUsers: List<ServerUserDto>) {
+    if (serverUsers.isEmpty()) return
+    db.withTransaction {
+      for (su in serverUsers) {
+        val existing = userDao.findAnyByUsername(su.username)
+        if (existing != null) {
+          userDao.update(
+            existing.copy(
+              displayName = su.displayName.ifBlank { su.username },
+              role = su.role,
+              isActive = su.isActive,
+            )
+          )
+        } else {
+          userDao.insert(
+            UserAccountEntity(
+              username = su.username,
+              displayName = su.displayName.ifBlank { su.username },
+              role = su.role,
+              passwordHash = "server-auth",
+              passwordSalt = "server-auth",
+              isActive = su.isActive,
+              createdAt = su.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+            )
+          )
+        }
+      }
+    }
+  }
+
+  suspend fun upsertSyncedProducts(
+    serverProducts: List<ServerProductDto>,
+    warehouseStock: Map<Long, Double>? = null,
+    fullReplace: Boolean = false,
+  ) {
+    db.withTransaction {
+      val existingList = productDao.getAllProducts()
+      val byId = existingList.associateBy { it.id }
+      val byCode = existingList.associateBy { it.code.lowercase() }
+      val mapped = serverProducts.map { sp ->
+        val existing = byId[sp.id] ?: byCode[sp.code.lowercase()]
+        val resolvedStock = warehouseStock?.get(sp.id)
+          ?: sp.stock
+          ?: existing?.stock
+          ?: 0.0
+        ProductEntity(
+          id = sp.id,
+          code = sp.code.trim().uppercase(),
+          name = sp.name.trim(),
+          description = sp.description,
+          category = sp.category.ifBlank { "General" },
+          costPriceCents = sp.costPriceCents,
+          salePriceCents = sp.salePriceCents,
+          stock = resolvedStock,
+          minStock = sp.minStock,
+          imagePath = existing?.imagePath,
+          isActive = sp.isActive,
+          createdAt = existing?.createdAt ?: sp.updatedAt,
+          updatedAt = sp.updatedAt,
+        )
+      }
+      if (fullReplace) {
+        productDao.deleteAll()
+        if (mapped.isNotEmpty()) {
+          productDao.insertAll(mapped)
+        }
+      } else if (mapped.isNotEmpty()) {
+        productDao.insertAll(mapped)
+      }
+    }
+  }
+
+  suspend fun updateLocalProductStockSnapshots(stockByProductId: Map<Long, Double>) {
+    if (stockByProductId.isEmpty()) return
+    db.withTransaction {
+      val now = System.currentTimeMillis()
+      for ((pid, qty) in stockByProductId) {
+        val existing = productDao.getById(pid) ?: continue
+        if (abs(existing.stock - qty) > 0.0001) {
+          productDao.update(existing.copy(stock = qty, updatedAt = now))
+        }
+      }
+    }
+  }
+
+  suspend fun replaceSyncedSales(serverSales: List<ServerSaleDto>) {
+    db.withTransaction {
+      saleDao.deleteAllItems()
+      saleDao.deleteAllSales()
+      if (serverSales.isNotEmpty()) {
+        saleDao.insertAllSales(
+          serverSales.map { s ->
+            SaleEntity(
+              id = s.id,
+              receiptNumber = s.receiptNumber,
+              clientOperationId = s.clientOperationId,
+              customerName = s.customerName,
+              currencyCode = s.currencyCode,
+              currencySymbol = s.currencySymbol,
+              subtotalCents = s.subtotalCents,
+              discountCents = s.discountCents,
+              totalCents = s.totalCents,
+              totalCostCents = s.totalCostCents,
+              grossProfitCents = s.grossProfitCents,
+              paymentMethod = s.paymentMethod,
+              paymentAccountId = s.paymentAccountId,
+              paymentAccountLabel = s.paymentAccountLabel,
+              amountPaidCents = s.amountPaidCents,
+              changeCents = s.changeCents,
+              notes = s.notes,
+              performedBy = s.performedBy,
+              timestamp = s.timestamp,
+              shiftId = s.shiftId,
+              returnedCents = s.returnedCents,
+              returnedCostCents = s.returnedCostCents,
+              returnNotes = s.returnNotes,
+            )
+          }
+        )
+      }
+    }
+  }
+
+  suspend fun replaceSyncedExpenses(serverExpenses: List<ServerExpenseDto>) {
+    db.withTransaction {
+      expenseDao.deleteAll()
+      if (serverExpenses.isNotEmpty()) {
+        expenseDao.insertAll(
+          serverExpenses.map { e ->
+            ExpenseEntity(
+              id = e.id,
+              clientOperationId = e.clientOperationId,
+              category = e.category,
+              concept = e.concept,
+              amountCents = e.amountCents,
+              paymentMethod = e.paymentMethod,
+              notes = e.notes,
+              performedBy = e.performedBy,
+              expenseDate = e.expenseDate,
+              createdAt = e.createdAt,
+              shiftId = e.shiftId,
+            )
+          }
+        )
+      }
+    }
+  }
+
+  suspend fun upsertSyncedWorkShift(
+    shiftId: Long,
+    username: String,
+    openingCashCents: Long,
+    openedAt: Long,
+    notes: String,
+  ) {
+    db.withTransaction {
+      val existing = workShiftDao.getById(shiftId)
+      if (existing == null) {
+        workShiftDao.insertAll(
+          listOf(
+            WorkShiftEntity(
+              id = shiftId,
+              openedAt = openedAt,
+              closedAt = null,
+              username = username,
+              openingCashCents = openingCashCents,
+              notes = notes,
+            )
+          )
+        )
+      }
+    }
+  }
+
+  suspend fun closeSyncedWorkShift(
+    shiftId: Long,
+    expectedCashCents: Long,
+    countedCashCents: Long,
+    differenceCashCents: Long,
+    summaryJson: String,
+    breakdownJson: String,
+  ) {
+    db.withTransaction {
+      val existing = workShiftDao.getById(shiftId) ?: return@withTransaction
+      workShiftDao.update(
+        existing.copy(
+          closedAt = System.currentTimeMillis(),
+          expectedCashCents = expectedCashCents,
+          countedCashCents = countedCashCents,
+          differenceCents = differenceCashCents,
+          summaryJson = summaryJson,
+          denominationBreakdownJson = breakdownJson,
+        )
+      )
+    }
+  }
 }

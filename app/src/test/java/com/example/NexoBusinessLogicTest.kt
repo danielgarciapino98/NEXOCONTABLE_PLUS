@@ -1998,13 +1998,13 @@ class NexoBusinessLogicTest {
   }
 
   @Test
-  fun `enforces 550 active product limit while allowing sales and archiving stock-zero items to free slots`() = runBlocking {
-    repository.setupBusinessAndAdmin("Tienda Limite", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
+  fun `allows unlimited active products beyond 550 while supporting sales, archiving stock-zero items, and reactivation`() = runBlocking {
+    repository.setupBusinessAndAdmin("Tienda Ilimitada", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
     val dao = db.productDao()
     val now = System.currentTimeMillis()
     var zeroStockId = 0L
     var positiveStockId = 0L
-    for (i in 1..NexoRepository.MAX_ACTIVE_PRODUCTS) {
+    for (i in 1..555) {
       val id = dao.insert(
         com.example.data.local.ProductEntity(
           code = "CAP-$i",
@@ -2021,13 +2021,13 @@ class NexoBusinessLogicTest {
       if (i == 1) zeroStockId = id
       if (i == 2) positiveStockId = id
     }
-    assertEquals(NexoRepository.MAX_ACTIVE_PRODUCTS, dao.countActiveProducts())
+    assertEquals(555, dao.countActiveProducts())
 
-    // 551st active product must fail with clear limit message
-    val overflow = repository.saveProduct(
+    // Saving product #556 via repository succeeds cleanly without a 550 cap
+    val extraProd = repository.saveProduct(
       existingId = null,
-      code = "CAP-551",
-      name = "Excedente",
+      code = "CAP-556",
+      name = "Producto Ilimitado",
       description = "",
       category = "General",
       costPriceCents = 100L,
@@ -2035,11 +2035,10 @@ class NexoBusinessLogicTest {
       initialStock = 3.0,
       minStock = 1.0,
       performedBy = "admin",
-    )
-    assertTrue(overflow.isFailure)
-    assertTrue(overflow.exceptionOrNull()?.message?.contains("550") == true)
+    ).getOrThrow()
+    assertEquals(556, dao.countActiveProducts())
 
-    // Sales must continue working at 550 active products
+    // Sales must continue working seamlessly above 550 products
     val shiftId = repository.openShift(0L, "", "admin").getOrThrow()
     val saleRes = repository.confirmSale(
       lines = listOf(SaleCartLine(positiveStockId, 1.0)),
@@ -2056,29 +2055,14 @@ class NexoBusinessLogicTest {
     val archiveNonZero = repository.setProductActive(positiveStockId, false)
     assertTrue(archiveNonZero.isFailure)
 
-    // Archiving a stock-0 product frees one slot
+    // Archiving a stock-0 product decrements active count and can be reactivated above 550
     repository.setProductActive(zeroStockId, false).getOrThrow()
-    assertEquals(NexoRepository.MAX_ACTIVE_PRODUCTS - 1, dao.countActiveProducts())
+    assertEquals(555, dao.countActiveProducts())
 
-    // Can now create a new active product (filling 550/550 again)
-    val newProd = repository.saveProduct(
-      existingId = null,
-      code = "CAP-551",
-      name = "Nuevo En Cupo",
-      description = "",
-      category = "General",
-      costPriceCents = 100L,
-      salePriceCents = 200L,
-      initialStock = 3.0,
-      minStock = 1.0,
-      performedBy = "admin",
-    ).getOrThrow()
-    assertEquals(NexoRepository.MAX_ACTIVE_PRODUCTS, dao.countActiveProducts())
-
-    // Reactivating archived item while at 550 active must fail
-    val reactivateFull = repository.setProductActive(zeroStockId, true)
-    assertTrue(reactivateFull.isFailure)
-    assertNotNull(newProd)
+    val reactivated = repository.setProductActive(zeroStockId, true)
+    assertTrue(reactivated.isSuccess)
+    assertEquals(556, dao.countActiveProducts())
+    assertNotNull(extraProd)
   }
 
   @Test

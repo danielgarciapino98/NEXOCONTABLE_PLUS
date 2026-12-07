@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,24 +23,32 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Lan
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Storefront
+import androidx.compose.material.icons.outlined.WifiFind
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,7 +66,9 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.core.Formatters
 import com.example.core.SUPPORTED_CURRENCIES
+import com.example.data.remote.DiscoveredLanServer
 import com.example.ui.AuthGateState
+import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.NexoLogoImage
 import com.example.ui.theme.LocalNexoColors
 import com.example.ui.theme.MediumBlue
@@ -77,8 +89,17 @@ fun AuthScreen(
     initialCashCents: Long,
   ) -> Unit,
   onLogin: (username: String, password: String) -> Unit,
+  isScanningLan: Boolean = false,
+  discoveredServers: List<DiscoveredLanServer> = emptyList(),
+  onScanLanServers: () -> Unit = {},
+  onPairWithServer: (rawUrlOrQr: String) -> Unit = {},
+  onUseLocalStandaloneMode: () -> Unit = {},
+  onDisconnectServer: () -> Unit = {},
+  onSwitchToServerMode: () -> Unit = {},
 ) {
   val nexo = LocalNexoColors.current
+  var showQrScanner by remember { mutableStateOf(false) }
+
   Box(
     modifier = Modifier
       .fillMaxSize()
@@ -92,298 +113,481 @@ fun AuthScreen(
       .imePadding(),
     contentAlignment = Alignment.Center,
   ) {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .widthIn(max = 520.dp)
-          .verticalScroll(rememberScrollState())
-          .padding(20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .widthIn(max = 520.dp)
+        .verticalScroll(rememberScrollState())
+        .padding(20.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+      Spacer(Modifier.height(12.dp))
+      NexoLogoImage(size = 76.dp)
+      Spacer(Modifier.height(12.dp))
+      Text(
+        text = "Nexo Contable Pro",
+        style = MaterialTheme.typography.headlineMedium,
+        color = Color.White,
+        fontWeight = FontWeight.Bold,
+      )
+      Text(
+        text = "Control multiusuario en red local",
+        style = MaterialTheme.typography.bodyMedium,
+        color = Color(0xFFCBD5E1),
+      )
+      Spacer(Modifier.height(20.dp))
+
+      Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
       ) {
-        Spacer(Modifier.height(12.dp))
-        NexoLogoImage(size = 76.dp)
-        Spacer(Modifier.height(12.dp))
-        Text(
-          text = "Nexo Contable Pro",
-          style = MaterialTheme.typography.headlineMedium,
-          color = Color.White,
-          fontWeight = FontWeight.Bold,
-        )
-        Text(
-          text = "Control claro para tu negocio",
-          style = MaterialTheme.typography.bodyMedium,
-          color = Color(0xFFCBD5E1),
-        )
-        Spacer(Modifier.height(20.dp))
-
-        Card(
-          modifier = Modifier.fillMaxWidth(),
-          shape = MaterialTheme.shapes.large,
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-          elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
+        Column(
+          modifier = Modifier.padding(22.dp),
+          verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-          Column(
-            modifier = Modifier.padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-          ) {
-            when (authState) {
-              AuthGateState.NeedsSetup -> {
-                var businessName by remember { mutableStateOf("") }
-                var ownerName by remember { mutableStateOf("") }
-                var username by remember { mutableStateOf("admin") }
-                var password by remember { mutableStateOf("") }
-                var confirmPassword by remember { mutableStateOf("") }
-                var initialCash by remember { mutableStateOf("0.00") }
-                var showPassword by remember { mutableStateOf(false) }
-                var selectedCurrency by remember { mutableStateOf(SUPPORTED_CURRENCIES.first()) }
-                var currencyExpanded by remember { mutableStateOf(false) }
-                var localError by remember { mutableStateOf<String?>(null) }
+          when (authState) {
+            AuthGateState.NeedsServerPairing -> {
+              var manualHost by remember { mutableStateOf("") }
+              var pairingError by remember { mutableStateOf<String?>(null) }
 
+              Text(
+                text = "Conectar al Servidor PC",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text = "Escanea el código QR mostrado por el servidor en Windows o busca en tu red Wi-Fi local (puerto 8765).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+
+              Button(
+                onClick = { showQrScanner = true },
+                enabled = !isBusy,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(50.dp)
+                  .testTag("pair_scan_qr_button"),
+              ) {
+                Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Escanear QR del servidor")
+              }
+
+              OutlinedButton(
+                onClick = onScanLanServers,
+                enabled = !isBusy && !isScanningLan,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(48.dp)
+                  .testTag("pair_scan_lan_button"),
+              ) {
+                if (isScanningLan) {
+                  CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                  Spacer(Modifier.width(8.dp))
+                  Text("Buscando en red Wi-Fi...")
+                } else {
+                  Icon(Icons.Outlined.WifiFind, contentDescription = null, modifier = Modifier.size(20.dp))
+                  Spacer(Modifier.width(8.dp))
+                  Text("Buscar servidor en Wi-Fi")
+                }
+              }
+
+              if (discoveredServers.isNotEmpty()) {
                 Text(
-                  text = "Configuración Inicial del Negocio",
-                  style = MaterialTheme.typography.titleLarge,
-                  color = MaterialTheme.colorScheme.onSurface,
+                  text = "Servidores encontrados:",
+                  style = MaterialTheme.typography.labelLarge,
+                  fontWeight = FontWeight.SemiBold,
                 )
-                Text(
-                  text = "Todos tus datos se guardarán de forma privada y 100% sin conexión en este dispositivo.",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                OutlinedTextField(
-                  value = businessName,
-                  onValueChange = { businessName = it; localError = null },
-                  label = { Text("Nombre del negocio") },
-                  leadingIcon = { Icon(Icons.Outlined.Storefront, contentDescription = null) },
-                  singleLine = true,
-                  modifier = Modifier.fillMaxWidth().testTag("setup_business_name"),
-                )
-
-                OutlinedTextField(
-                  value = ownerName,
-                  onValueChange = { ownerName = it; localError = null },
-                  label = { Text("Nombre del propietario / administrador") },
-                  leadingIcon = { Icon(Icons.Outlined.Person, contentDescription = null) },
-                  singleLine = true,
-                  modifier = Modifier.fillMaxWidth().testTag("setup_owner_name"),
-                )
-
-                OutlinedTextField(
-                  value = username,
-                  onValueChange = { username = it; localError = null },
-                  label = { Text("Usuario administrador") },
-                  singleLine = true,
-                  modifier = Modifier.fillMaxWidth().testTag("setup_username"),
-                )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                  ExposedDropdownMenuBox(
-                    expanded = currencyExpanded,
-                    onExpandedChange = { currencyExpanded = !currencyExpanded },
-                    modifier = Modifier.weight(1.35f),
+                discoveredServers.forEach { srv ->
+                  Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, nexo.cardBorder),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .clickable(enabled = !isBusy) { onPairWithServer(srv.baseUrl) },
                   ) {
-                    OutlinedTextField(
-                      value = selectedCurrency.label,
-                      onValueChange = {},
-                      readOnly = true,
-                      label = { Text("Moneda") },
-                      trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = currencyExpanded) },
-                      modifier = Modifier
-                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                        .fillMaxWidth(),
-                    )
-                    ExposedDropdownMenu(
-                      expanded = currencyExpanded,
-                      onDismissRequest = { currencyExpanded = false },
+                    Row(
+                      modifier = Modifier.padding(12.dp),
+                      verticalAlignment = Alignment.CenterVertically,
                     ) {
-                      SUPPORTED_CURRENCIES.forEach { option ->
-                        DropdownMenuItem(
-                          text = { Text(option.label) },
-                          onClick = {
-                            selectedCurrency = option
-                            currencyExpanded = false
-                          },
+                      Icon(Icons.Outlined.Dns, contentDescription = null, tint = MediumBlue)
+                      Spacer(Modifier.width(10.dp))
+                      Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                          text = srv.serviceName,
+                          style = MaterialTheme.typography.titleSmall,
+                          fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                          text = "${srv.baseUrl} • ${srv.productsCount} productos • ${srv.latencyMs} ms",
+                          style = MaterialTheme.typography.bodySmall,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                       }
                     }
                   }
-
-                  OutlinedTextField(
-                    value = initialCash,
-                    onValueChange = { initialCash = it; localError = null },
-                    label = { Text("Caja inicial") },
-                    prefix = { Text(selectedCurrency.symbol) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f).testTag("setup_initial_cash"),
-                  )
-                }
-
-                OutlinedTextField(
-                  value = password,
-                  onValueChange = { password = it; localError = null },
-                  label = { Text("Contraseña o PIN (mín. 4 caracteres)") },
-                  leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
-                  trailingIcon = {
-                    IconButton(onClick = { showPassword = !showPassword }) {
-                      Icon(
-                        if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                        contentDescription = "Mostrar contraseña",
-                      )
-                    }
-                  },
-                  visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                  singleLine = true,
-                  modifier = Modifier.fillMaxWidth().testTag("setup_password"),
-                )
-
-                OutlinedTextField(
-                  value = confirmPassword,
-                  onValueChange = { confirmPassword = it; localError = null },
-                  label = { Text("Confirmar contraseña o PIN") },
-                  leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
-                  visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                  singleLine = true,
-                  modifier = Modifier.fillMaxWidth().testTag("setup_confirm_password"),
-                )
-
-                if (localError != null) {
-                  Text(
-                    text = localError!!,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                  )
-                }
-
-                Button(
-                  onClick = {
-                    val cashCents = Formatters.parseMoneyToCents(initialCash)
-                    when {
-                      businessName.isBlank() -> localError = "Ingresa el nombre del negocio."
-                      ownerName.isBlank() -> localError = "Ingresa el propietario."
-                      username.trim().length < 3 -> localError = "Usuario mínimo de 3 caracteres."
-                      password.length < 4 -> localError = "Contraseña o PIN mínimo de 4 caracteres."
-                      password != confirmPassword -> localError = "Las contraseñas no coinciden."
-                      cashCents == null || cashCents < 0L -> localError = "Saldo inicial de caja inválido."
-                      else -> onSetupBusiness(
-                        businessName,
-                        ownerName,
-                        username,
-                        password,
-                        selectedCurrency.code,
-                        selectedCurrency.symbol,
-                        cashCents,
-                      )
-                    }
-                  },
-                  enabled = !isBusy,
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .testTag("setup_submit_button"),
-                ) {
-                  Text("Crear negocio y acceder")
                 }
               }
 
-              is AuthGateState.NeedsLogin -> {
-                var username by remember(authState.usernameHint) { mutableStateOf(authState.usernameHint) }
-                var password by remember { mutableStateOf("") }
-                var showPassword by remember { mutableStateOf(false) }
+              HorizontalDivider()
 
-                Surface(
-                  shape = RoundedCornerShape(12.dp),
-                  color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                  modifier = Modifier.fillMaxWidth(),
+              OutlinedTextField(
+                value = manualHost,
+                onValueChange = { manualHost = it; pairingError = null },
+                label = { Text("IP o URL del servidor (ej: 192.168.1.50:8765)") },
+                leadingIcon = { Icon(Icons.Outlined.Lan, contentDescription = null) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("pair_manual_url_input"),
+              )
+
+              if (pairingError != null) {
+                Text(
+                  text = pairingError!!,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.error,
+                )
+              }
+
+              OutlinedButton(
+                onClick = {
+                  if (manualHost.isBlank()) {
+                    pairingError = "Ingresa la IP o URL del servidor."
+                  } else {
+                    onPairWithServer(manualHost)
+                  }
+                },
+                enabled = !isBusy,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(48.dp)
+                  .testTag("pair_manual_connect_button"),
+              ) {
+                Text("Conectar manualmente")
+              }
+
+              TextButton(
+                onClick = onUseLocalStandaloneMode,
+                enabled = !isBusy,
+                modifier = Modifier.align(Alignment.CenterHorizontally).testTag("use_local_mode_button"),
+              ) {
+                Text("Continuar en modo local (sin servidor)")
+              }
+            }
+
+            AuthGateState.NeedsSetup -> {
+              var businessName by remember { mutableStateOf("") }
+              var ownerName by remember { mutableStateOf("") }
+              var username by remember { mutableStateOf("admin") }
+              var password by remember { mutableStateOf("") }
+              var confirmPassword by remember { mutableStateOf("") }
+              var initialCash by remember { mutableStateOf("0.00") }
+              var showPassword by remember { mutableStateOf(false) }
+              var selectedCurrency by remember { mutableStateOf(SUPPORTED_CURRENCIES.first()) }
+              var currencyExpanded by remember { mutableStateOf(false) }
+              var localError by remember { mutableStateOf<String?>(null) }
+
+              Text(
+                text = "Configuración Inicial del Negocio",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text = "Todos tus datos se guardarán en este dispositivo. Puedes conectarte a un servidor PC cuando quieras.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+
+              OutlinedTextField(
+                value = businessName,
+                onValueChange = { businessName = it; localError = null },
+                label = { Text("Nombre del negocio") },
+                leadingIcon = { Icon(Icons.Outlined.Storefront, contentDescription = null) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("setup_business_name"),
+              )
+
+              OutlinedTextField(
+                value = ownerName,
+                onValueChange = { ownerName = it; localError = null },
+                label = { Text("Nombre del propietario / administrador") },
+                leadingIcon = { Icon(Icons.Outlined.Person, contentDescription = null) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("setup_owner_name"),
+              )
+
+              OutlinedTextField(
+                value = username,
+                onValueChange = { username = it; localError = null },
+                label = { Text("Usuario administrador") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("setup_username"),
+              )
+
+              Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ExposedDropdownMenuBox(
+                  expanded = currencyExpanded,
+                  onExpandedChange = { currencyExpanded = !currencyExpanded },
+                  modifier = Modifier.weight(1.35f),
                 ) {
-                  Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                  OutlinedTextField(
+                    value = selectedCurrency.label,
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("Moneda") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = currencyExpanded) },
+                    modifier = Modifier
+                      .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                      .fillMaxWidth(),
+                  )
+                  ExposedDropdownMenu(
+                    expanded = currencyExpanded,
+                    onDismissRequest = { currencyExpanded = false },
                   ) {
-                    Icon(Icons.Outlined.Storefront, contentDescription = null, tint = MediumBlue)
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                      Text(
-                        text = authState.businessName,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                      )
-                      Text(
-                        text = "Propietario: ${authState.ownerName}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    SUPPORTED_CURRENCIES.forEach { option ->
+                      DropdownMenuItem(
+                        text = { Text(option.label) },
+                        onClick = {
+                          selectedCurrency = option
+                          currencyExpanded = false
+                        },
                       )
                     }
                   }
                 }
 
+                OutlinedTextField(
+                  value = initialCash,
+                  onValueChange = { initialCash = it; localError = null },
+                  label = { Text("Caja inicial") },
+                  prefix = { Text(selectedCurrency.symbol) },
+                  keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                  singleLine = true,
+                  modifier = Modifier.weight(1f).testTag("setup_initial_cash"),
+                )
+              }
+
+              OutlinedTextField(
+                value = password,
+                onValueChange = { password = it; localError = null },
+                label = { Text("Contraseña o PIN (mín. 4 caracteres)") },
+                leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
+                trailingIcon = {
+                  IconButton(onClick = { showPassword = !showPassword }) {
+                    Icon(
+                      if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                      contentDescription = "Mostrar contraseña",
+                    )
+                  }
+                },
+                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("setup_password"),
+              )
+
+              OutlinedTextField(
+                value = confirmPassword,
+                onValueChange = { confirmPassword = it; localError = null },
+                label = { Text("Confirmar contraseña o PIN") },
+                leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
+                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("setup_confirm_password"),
+              )
+
+              if (localError != null) {
                 Text(
-                  text = "Inicio de Sesión Local",
-                  style = MaterialTheme.typography.titleLarge,
+                  text = localError!!,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.error,
                 )
+              }
 
-                OutlinedTextField(
-                  value = username,
-                  onValueChange = { username = it },
-                  label = { Text("Usuario") },
-                  leadingIcon = { Icon(Icons.Outlined.Person, contentDescription = null) },
-                  singleLine = true,
-                  modifier = Modifier.fillMaxWidth().testTag("login_username"),
-                )
+              Button(
+                onClick = {
+                  val cashCents = Formatters.parseMoneyToCents(initialCash)
+                  when {
+                    businessName.isBlank() -> localError = "Ingresa el nombre del negocio."
+                    ownerName.isBlank() -> localError = "Ingresa el propietario."
+                    username.trim().length < 3 -> localError = "Usuario mínimo de 3 caracteres."
+                    password.length < 4 -> localError = "Contraseña o PIN mínimo de 4 caracteres."
+                    password != confirmPassword -> localError = "Las contraseñas no coinciden."
+                    cashCents == null || cashCents < 0L -> localError = "Saldo inicial de caja inválido."
+                    else -> onSetupBusiness(
+                      businessName,
+                      ownerName,
+                      username,
+                      password,
+                      selectedCurrency.code,
+                      selectedCurrency.symbol,
+                      cashCents,
+                    )
+                  }
+                },
+                enabled = !isBusy,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(50.dp)
+                  .testTag("setup_submit_button"),
+              ) {
+                Text("Crear negocio y acceder")
+              }
 
-                OutlinedTextField(
-                  value = password,
-                  onValueChange = { password = it },
-                  label = { Text("Contraseña o PIN") },
-                  leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
-                  trailingIcon = {
-                    IconButton(onClick = { showPassword = !showPassword }) {
-                      Icon(
-                        if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                        contentDescription = "Mostrar contraseña",
-                      )
-                    }
-                  },
-                  visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                  singleLine = true,
-                  modifier = Modifier.fillMaxWidth().testTag("login_password"),
-                )
+              TextButton(
+                onClick = onSwitchToServerMode,
+                enabled = !isBusy,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+              ) {
+                Text("Conectar a servidor Windows")
+              }
+            }
 
-                Button(
-                  onClick = { onLogin(username, password) },
-                  enabled = !isBusy,
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .testTag("login_submit_button"),
+            is AuthGateState.NeedsLogin -> {
+              var username by remember(authState.usernameHint) { mutableStateOf(authState.usernameHint) }
+              var password by remember { mutableStateOf("") }
+              var showPassword by remember { mutableStateOf(false) }
+
+              Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Row(
+                  modifier = Modifier.padding(12.dp),
+                  verticalAlignment = Alignment.CenterVertically,
                 ) {
-                  Text("Iniciar sesión")
+                  Icon(
+                    if (authState.isServerLogin) Icons.Outlined.Dns else Icons.Outlined.Storefront,
+                    contentDescription = null,
+                    tint = MediumBlue,
+                  )
+                  Spacer(Modifier.width(10.dp))
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      text = authState.businessName,
+                      style = MaterialTheme.typography.titleMedium,
+                      color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                      text = if (authState.isServerLogin) {
+                        "Servidor: ${authState.serverBaseUrl}"
+                      } else {
+                        "Propietario: ${authState.ownerName}"
+                      },
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
                 }
               }
 
-              else -> Unit
+              Text(
+                text = if (authState.isServerLogin) "Inicio de Sesión en Red" else "Inicio de Sesión Local",
+                style = MaterialTheme.typography.titleLarge,
+              )
+
+              OutlinedTextField(
+                value = username,
+                onValueChange = { username = it },
+                label = { Text("Usuario") },
+                leadingIcon = { Icon(Icons.Outlined.Person, contentDescription = null) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("login_username"),
+              )
+
+              OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = { Text("Contraseña") },
+                leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
+                trailingIcon = {
+                  IconButton(onClick = { showPassword = !showPassword }) {
+                    Icon(
+                      if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                      contentDescription = "Mostrar contraseña",
+                    )
+                  }
+                },
+                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("login_password"),
+              )
+
+              Button(
+                onClick = { onLogin(username, password) },
+                enabled = !isBusy,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(50.dp)
+                  .testTag("login_submit_button"),
+              ) {
+                Text("Iniciar sesión")
+              }
+
+              if (authState.isServerLogin) {
+                TextButton(
+                  onClick = onDisconnectServer,
+                  enabled = !isBusy,
+                  modifier = Modifier.align(Alignment.CenterHorizontally).testTag("change_server_button"),
+                ) {
+                  Text("Cambiar servidor / Usar modo local")
+                }
+              } else {
+                TextButton(
+                  onClick = onSwitchToServerMode,
+                  enabled = !isBusy,
+                  modifier = Modifier.align(Alignment.CenterHorizontally),
+                ) {
+                  Text("Conectar a servidor Windows")
+                }
+              }
             }
 
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.Center,
+            else -> Unit
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Shield,
+              contentDescription = null,
+              tint = nexo.profit,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            val footerBadge = if (
+              authState is AuthGateState.NeedsServerPairing ||
+              (authState as? AuthGateState.NeedsLogin)?.isServerLogin == true
             ) {
-              Icon(
-                imageVector = Icons.Outlined.Shield,
-                contentDescription = null,
-                tint = nexo.profit,
-                modifier = Modifier.size(16.dp),
-              )
-              Spacer(Modifier.width(6.dp))
-              Text(
-                text = "100% sin conexión • Cifrado PBKDF2 local",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
+              "Sincronización LAN • Sesiones por usuario y rol"
+            } else {
+              "100% sin conexión • Cifrado PBKDF2 local"
             }
+            Text(
+              text = footerBadge,
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
           }
         }
       }
     }
+  }
+
+  if (showQrScanner) {
+    BarcodeScannerDialog(
+      title = "Escanear QR del Servidor",
+      onDismiss = { showQrScanner = false },
+      onCodeScanned = { code ->
+        showQrScanner = false
+        onPairWithServer(code)
+      },
+    )
+  }
 }

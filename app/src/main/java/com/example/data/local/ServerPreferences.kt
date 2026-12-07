@@ -1,0 +1,264 @@
+package com.example.data.local
+
+import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.remote.PendingSyncOperation
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+private val Context.serverDataStore by preferencesDataStore(name = "nexo_server_prefs")
+
+data class ServerSessionConfig(
+  val serverBaseUrl: String = "",
+  val authToken: String = "",
+  val userId: Long = 0L,
+  val username: String = "",
+  val displayName: String = "",
+  val userRole: String = "",
+  val permissions: List<String> = emptyList(),
+  val lastSyncMs: Long = 0L,
+  val activeShiftId: Long? = null,
+  val activeRegisterId: Long? = null,
+  val activeShiftOpenedAt: Long = 0L,
+  val activeShiftOpeningCashCents: Long = 0L,
+  val localStandaloneMode: Boolean = false,
+) {
+  val isPaired: Boolean get() = serverBaseUrl.isNotBlank()
+  val isAuthenticated: Boolean get() = isPaired && authToken.isNotBlank() && username.isNotBlank()
+}
+
+class ServerPreferences(private val context: Context) {
+  private val keyServerUrl = stringPreferencesKey("server_base_url")
+  private val keyAuthToken = stringPreferencesKey("auth_token")
+  private val keyUserId = longPreferencesKey("user_id")
+  private val keyUsername = stringPreferencesKey("username")
+  private val keyDisplayName = stringPreferencesKey("display_name")
+  private val keyUserRole = stringPreferencesKey("user_role")
+  private val keyPermissionsJson = stringPreferencesKey("permissions_json")
+  private val keyLastSyncMs = longPreferencesKey("last_sync_ms")
+  private val keyActiveShiftId = longPreferencesKey("active_shift_id")
+  private val keyActiveRegisterId = longPreferencesKey("active_register_id")
+  private val keyActiveShiftOpenedAt = longPreferencesKey("active_shift_opened_at")
+  private val keyActiveShiftOpeningCash = longPreferencesKey("active_shift_opening_cash")
+  private val keyDeviceId = stringPreferencesKey("device_id")
+  private val keyPendingOpsJson = stringPreferencesKey("pending_sync_ops_json")
+  private val keyLocalStandalone = booleanPreferencesKey("local_standalone_mode")
+
+  val configFlow: Flow<ServerSessionConfig> = context.serverDataStore.data.map { prefs ->
+    val perms = runCatching {
+      val arr = JSONArray(prefs[keyPermissionsJson] ?: "[]")
+      buildList {
+        for (i in 0 until arr.length()) {
+          val p = arr.optString(i)
+          if (p.isNotBlank()) add(p)
+        }
+      }
+    }.getOrDefault(emptyList())
+    val shiftId = (prefs[keyActiveShiftId] ?: 0L).takeIf { it > 0L }
+    val regId = (prefs[keyActiveRegisterId] ?: 0L).takeIf { it > 0L }
+    ServerSessionConfig(
+      serverBaseUrl = prefs[keyServerUrl].orEmpty(),
+      authToken = prefs[keyAuthToken].orEmpty(),
+      userId = prefs[keyUserId] ?: 0L,
+      username = prefs[keyUsername].orEmpty(),
+      displayName = prefs[keyDisplayName].orEmpty(),
+      userRole = prefs[keyUserRole].orEmpty(),
+      permissions = perms,
+      lastSyncMs = prefs[keyLastSyncMs] ?: 0L,
+      activeShiftId = shiftId,
+      activeRegisterId = regId,
+      activeShiftOpenedAt = prefs[keyActiveShiftOpenedAt] ?: 0L,
+      activeShiftOpeningCashCents = prefs[keyActiveShiftOpeningCash] ?: 0L,
+      localStandaloneMode = prefs[keyLocalStandalone] ?: false,
+    )
+  }
+
+  val pendingOperationsFlow: Flow<List<PendingSyncOperation>> = context.serverDataStore.data.map { prefs ->
+    parsePendingOps(prefs[keyPendingOpsJson])
+  }
+
+  suspend fun getConfig(): ServerSessionConfig = configFlow.first()
+
+  suspend fun getOrCreateDeviceId(): String {
+    val existing = context.serverDataStore.data.first()[keyDeviceId]
+    if (!existing.isNullOrBlank()) return existing
+    val generated = "android-" + UUID.randomUUID().toString()
+    context.serverDataStore.edit { it[keyDeviceId] = generated }
+    return generated
+  }
+
+  suspend fun setServerBaseUrl(baseUrl: String) {
+    context.serverDataStore.edit { prefs ->
+      prefs[keyServerUrl] = baseUrl.trim().trimEnd('/')
+      prefs[keyLocalStandalone] = false
+    }
+  }
+
+  suspend fun setLocalStandaloneMode(enabled: Boolean) {
+    context.serverDataStore.edit { prefs ->
+      prefs[keyLocalStandalone] = enabled
+      if (enabled) {
+        prefs.remove(keyServerUrl)
+        prefs.remove(keyAuthToken)
+        prefs.remove(keyUserId)
+        prefs.remove(keyUsername)
+        prefs.remove(keyDisplayName)
+        prefs.remove(keyUserRole)
+        prefs.remove(keyPermissionsJson)
+        prefs.remove(keyLastSyncMs)
+        prefs.remove(keyActiveShiftId)
+        prefs.remove(keyActiveRegisterId)
+      }
+    }
+  }
+
+  suspend fun saveAuthSession(
+    token: String,
+    userId: Long,
+    username: String,
+    displayName: String,
+    role: String,
+    permissions: List<String>,
+  ) {
+    val permsJson = JSONArray().apply { permissions.forEach { put(it) } }.toString()
+    context.serverDataStore.edit { prefs ->
+      val prevUsername = prefs[keyUsername].orEmpty()
+      prefs[keyAuthToken] = token
+      prefs[keyUserId] = userId
+      prefs[keyUsername] = username
+      prefs[keyDisplayName] = displayName
+      prefs[keyUserRole] = role
+      prefs[keyPermissionsJson] = permsJson
+      if (!prevUsername.equals(username, ignoreCase = true)) {
+        prefs.remove(keyActiveShiftId)
+        prefs.remove(keyActiveRegisterId)
+        prefs.remove(keyActiveShiftOpenedAt)
+        prefs.remove(keyActiveShiftOpeningCash)
+        prefs[keyLastSyncMs] = 0L
+      }
+    }
+  }
+
+  suspend fun setLastSyncMs(timestampMs: Long) {
+    context.serverDataStore.edit { prefs ->
+      prefs[keyLastSyncMs] = timestampMs
+    }
+  }
+
+  suspend fun saveActiveShift(
+    shiftId: Long?,
+    registerId: Long?,
+    openedAt: Long = System.currentTimeMillis(),
+    openingCashCents: Long = 0L,
+  ) {
+    context.serverDataStore.edit { prefs ->
+      if (shiftId == null || shiftId <= 0L) {
+        prefs.remove(keyActiveShiftId)
+        prefs.remove(keyActiveRegisterId)
+        prefs.remove(keyActiveShiftOpenedAt)
+        prefs.remove(keyActiveShiftOpeningCash)
+      } else {
+        prefs[keyActiveShiftId] = shiftId
+        if (registerId != null) prefs[keyActiveRegisterId] = registerId else prefs.remove(keyActiveRegisterId)
+        prefs[keyActiveShiftOpenedAt] = openedAt
+        prefs[keyActiveShiftOpeningCash] = openingCashCents
+      }
+    }
+  }
+
+  suspend fun clearAuthSession() {
+    context.serverDataStore.edit { prefs ->
+      prefs.remove(keyAuthToken)
+      prefs.remove(keyUserId)
+      prefs.remove(keyUsername)
+      prefs.remove(keyDisplayName)
+      prefs.remove(keyUserRole)
+      prefs.remove(keyPermissionsJson)
+      prefs.remove(keyActiveShiftId)
+      prefs.remove(keyActiveRegisterId)
+      prefs.remove(keyActiveShiftOpenedAt)
+      prefs.remove(keyActiveShiftOpeningCash)
+    }
+  }
+
+  suspend fun disconnectServer() {
+    context.serverDataStore.edit { prefs ->
+      prefs.remove(keyServerUrl)
+      prefs.remove(keyAuthToken)
+      prefs.remove(keyUserId)
+      prefs.remove(keyUsername)
+      prefs.remove(keyDisplayName)
+      prefs.remove(keyUserRole)
+      prefs.remove(keyPermissionsJson)
+      prefs.remove(keyLastSyncMs)
+      prefs.remove(keyActiveShiftId)
+      prefs.remove(keyActiveRegisterId)
+      prefs.remove(keyActiveShiftOpenedAt)
+      prefs.remove(keyActiveShiftOpeningCash)
+      prefs.remove(keyPendingOpsJson)
+      prefs[keyLocalStandalone] = false
+    }
+  }
+
+  suspend fun enqueuePendingOperation(op: PendingSyncOperation) {
+    context.serverDataStore.edit { prefs ->
+      val list = parsePendingOps(prefs[keyPendingOpsJson]).toMutableList()
+      if (list.none { it.operationId == op.operationId }) {
+        list.add(op)
+        prefs[keyPendingOpsJson] = serializePendingOps(list)
+      }
+    }
+  }
+
+  suspend fun removePendingOperation(operationId: String) {
+    context.serverDataStore.edit { prefs ->
+      val list = parsePendingOps(prefs[keyPendingOpsJson]).filterNot { it.operationId == operationId }
+      prefs[keyPendingOpsJson] = serializePendingOps(list)
+    }
+  }
+
+  suspend fun getPendingOperations(): List<PendingSyncOperation> = pendingOperationsFlow.first()
+
+  private fun parsePendingOps(raw: String?): List<PendingSyncOperation> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return runCatching {
+      val arr = JSONArray(raw)
+      buildList {
+        for (i in 0 until arr.length()) {
+          val o = arr.getJSONObject(i)
+          add(
+            PendingSyncOperation(
+              operationId = o.getString("operationId"),
+              operationType = o.getString("operationType"),
+              payloadJson = o.getString("payloadJson"),
+              createdAt = o.optLong("createdAt", 0L),
+            )
+          )
+        }
+      }
+    }.getOrDefault(emptyList())
+  }
+
+  private fun serializePendingOps(list: List<PendingSyncOperation>): String {
+    return JSONArray().apply {
+      list.forEach { op ->
+        put(
+          JSONObject().apply {
+            put("operationId", op.operationId)
+            put("operationType", op.operationType)
+            put("payloadJson", op.payloadJson)
+            put("createdAt", op.createdAt)
+          }
+        )
+      }
+    }.toString()
+  }
+}

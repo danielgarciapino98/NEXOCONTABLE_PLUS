@@ -31,19 +31,24 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -90,6 +95,9 @@ import com.example.core.SUPPORTED_CURRENCIES
 import com.example.core.SUPPORTED_DATE_FORMATS
 import com.example.data.backup.BackupPreview
 import com.example.data.local.PrinterTextEncoding
+import com.example.data.remote.ServerConnectionStatus
+import com.example.data.remote.ServerRoleDto
+import com.example.data.remote.ServerUserDto
 import com.example.ui.NexoAppState
 import com.example.ui.components.AdminAuthDialog
 import com.example.ui.components.NexoLogoImage
@@ -97,6 +105,14 @@ import com.example.ui.components.StatusPill
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalNexoColors
 import kotlinx.coroutines.launch
+
+private enum class MgmtTabKind(val label: String, val tag: String) {
+  BACKUP("Respaldo", "mgmt_tab_backup"),
+  LICENSE("Licencia", "mgmt_tab_license"),
+  REPORTS("Informes", "mgmt_tab_reports"),
+  SETTINGS("Configuración", "mgmt_tab_settings"),
+  USERS("Usuarios", "mgmt_tab_users"),
+}
 
 @Composable
 fun ManagementScreen(
@@ -134,45 +150,57 @@ fun ManagementScreen(
   onChangePassword: (currentPwd: String, newPwd: String, onDone: () -> Unit) -> Unit,
   onVerifyAdminPassword: suspend (String) -> Boolean,
   onCreateSeller: (displayName: String, username: String, password: String, onDone: () -> Unit) -> Unit = { _, _, _, cb -> cb() },
+  onCreateServerUser: (displayName: String, username: String, password: String, roleCode: String, onDone: () -> Unit) -> Unit = { d, u, p, _, cb ->
+    onCreateSeller(d, u, p, cb)
+  },
+  onUpdateServerUserRole: (userId: Long, roleCode: String, onDone: () -> Unit) -> Unit = { _, _, cb -> cb() },
+  onUpdateRolePermissions: (roleId: Long, permissions: List<String>, onDone: () -> Unit) -> Unit = { _, _, cb -> cb() },
+  onSyncNow: () -> Unit = {},
+  onDisconnectServer: () -> Unit = {},
   onSetUserActive: (userId: Long, active: Boolean) -> Unit = { _, _ -> },
   onResetUserPassword: (userId: Long, newPassword: String, onDone: () -> Unit) -> Unit = { _, _, cb -> cb() },
   onLogout: () -> Unit,
 ) {
-  var selectedTab by remember(initialSubTab) { mutableIntStateOf(initialSubTab.coerceIn(0, 3)) }
+  val tabs = remember(state.isServerMode, state.canReadAllReports, state.canManageUsers, state.canManageRoles) {
+    if (!state.isServerMode) {
+      listOf(MgmtTabKind.BACKUP, MgmtTabKind.LICENSE, MgmtTabKind.SETTINGS, MgmtTabKind.USERS)
+    } else {
+      buildList {
+        if (state.canReadAllReports) add(MgmtTabKind.REPORTS)
+        add(MgmtTabKind.SETTINGS)
+        if (state.canManageUsers || state.canManageRoles) add(MgmtTabKind.USERS)
+      }
+    }
+  }
+  val defaultKind = when {
+    !state.isServerMode -> tabs.getOrElse(initialSubTab.coerceIn(0, 3)) { MgmtTabKind.BACKUP }
+    initialSubTab == 3 && MgmtTabKind.USERS in tabs -> MgmtTabKind.USERS
+    initialSubTab == 2 -> MgmtTabKind.SETTINGS
+    initialSubTab == 0 && MgmtTabKind.REPORTS in tabs -> MgmtTabKind.REPORTS
+    else -> MgmtTabKind.SETTINGS
+  }
+  var selectedTab by remember(tabs, initialSubTab) {
+    mutableIntStateOf(tabs.indexOf(defaultKind).coerceAtLeast(0))
+  }
+  val safeSelected = selectedTab.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
 
   Column(modifier = Modifier.fillMaxSize()) {
     ScrollableTabRow(
-      selectedTabIndex = selectedTab,
+      selectedTabIndex = safeSelected,
       edgePadding = 8.dp,
     ) {
-      Tab(
-        selected = selectedTab == 0,
-        onClick = { selectedTab = 0 },
-        text = { Text("Respaldo", maxLines = 1, softWrap = false) },
-        modifier = Modifier.testTag("mgmt_tab_backup"),
-      )
-      Tab(
-        selected = selectedTab == 1,
-        onClick = { selectedTab = 1 },
-        text = { Text("Licencia", maxLines = 1, softWrap = false) },
-        modifier = Modifier.testTag("mgmt_tab_license"),
-      )
-      Tab(
-        selected = selectedTab == 2,
-        onClick = { selectedTab = 2 },
-        text = { Text("Configuración", maxLines = 1, softWrap = false) },
-        modifier = Modifier.testTag("mgmt_tab_settings"),
-      )
-      Tab(
-        selected = selectedTab == 3,
-        onClick = { selectedTab = 3 },
-        text = { Text("Usuarios", maxLines = 1, softWrap = false) },
-        modifier = Modifier.testTag("mgmt_tab_users"),
-      )
+      tabs.forEachIndexed { idx, tab ->
+        Tab(
+          selected = safeSelected == idx,
+          onClick = { selectedTab = idx },
+          text = { Text(tab.label, maxLines = 1, softWrap = false) },
+          modifier = Modifier.testTag(tab.tag),
+        )
+      }
     }
 
-    when (selectedTab) {
-      0 -> BackupAndReportsTab(
+    when (tabs[safeSelected]) {
+      MgmtTabKind.BACKUP, MgmtTabKind.REPORTS -> BackupAndReportsTab(
         state = state,
         isBusy = isBusy,
         pendingBackupPreview = pendingBackupPreview,
@@ -183,17 +211,20 @@ fun ManagementScreen(
         onConfirmBackupRestore = onConfirmBackupRestore,
         onVerifyAdminPassword = onVerifyAdminPassword,
       )
-      1 -> LicenseTab(
+      MgmtTabKind.LICENSE -> LicenseTab(
         state = state,
         isBusy = isBusy,
         reserve = reserve,
         onRequestLicenseCode = onRequestLicenseCode,
         onActivateLicenseCode = onActivateLicenseCode,
       )
-      2 -> SettingsTab(
+      MgmtTabKind.SETTINGS -> SettingsTab(
         state = state,
         isBusy = isBusy,
-        onOpenLicenseTab = { selectedTab = 1 },
+        onOpenLicenseTab = {
+          val licIdx = tabs.indexOf(MgmtTabKind.LICENSE)
+          if (licIdx >= 0) selectedTab = licIdx
+        },
         printerMac = printerMac,
         printerPaperWidthMm = printerPaperWidthMm,
         printerEncoding = printerEncoding,
@@ -205,12 +236,17 @@ fun ManagementScreen(
         onToggleSystemNotifications = onToggleSystemNotifications,
         onSaveSettings = onSaveSettings,
         onChangePassword = onChangePassword,
+        onSyncNow = onSyncNow,
+        onDisconnectServer = onDisconnectServer,
         onLogout = onLogout,
       )
-      3 -> UsersManagementTab(
+      MgmtTabKind.USERS -> UsersManagementTab(
         state = state,
         isBusy = isBusy,
         onCreateSeller = onCreateSeller,
+        onCreateServerUser = onCreateServerUser,
+        onUpdateServerUserRole = onUpdateServerUserRole,
+        onUpdateRolePermissions = onUpdateRolePermissions,
         onSetUserActive = onSetUserActive,
         onResetUserPassword = onResetUserPassword,
       )
@@ -295,10 +331,17 @@ private fun BackupAndReportsTab(
           Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.Backup, contentDescription = null, tint = nexo.mediumBlue)
             Spacer(Modifier.width(8.dp))
-            Text("Copias de Seguridad Locales", style = MaterialTheme.typography.titleMedium)
+            Text(
+              text = if (state.isServerMode) "Respaldos en Servidor Windows" else "Copias de Seguridad Locales",
+              style = MaterialTheme.typography.titleMedium,
+            )
           }
           Text(
-            text = "Genera una copia completa verificada con suma SHA-256 en la carpeta que elijas (Descargas, tarjeta SD o USB). Para restaurar, la aplicación valida primero la integridad del archivo antes de tocar tus datos actuales.",
+            text = if (state.isServerMode) {
+              "Los respaldos completos de la base de datos SQLite y licencias se administran directamente desde el servidor de Windows. Desde aquí puedes exportar una copia de lectura local del caché."
+            } else {
+              "Genera una copia completa verificada con suma SHA-256 en la carpeta que elijas (Descargas, tarjeta SD o USB). Para restaurar, la aplicación valida primero la integridad del archivo antes de tocar tus datos actuales."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -317,15 +360,17 @@ private fun BackupAndReportsTab(
             Text("Crear copia de seguridad completa", textAlign = TextAlign.Center)
           }
 
-          OutlinedButton(
-            onClick = { openBackupLauncher.launch(arrayOf("application/zip", "application/json", "*/*")) },
-            enabled = !isBusy,
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("restore_backup_button"),
-          ) {
-            Icon(Icons.Outlined.Restore, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text("Restaurar desde archivo", textAlign = TextAlign.Center)
+          if (!state.isServerMode) {
+            OutlinedButton(
+              onClick = { openBackupLauncher.launch(arrayOf("application/zip", "application/json", "*/*")) },
+              enabled = !isBusy,
+              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("restore_backup_button"),
+            ) {
+              Icon(Icons.Outlined.Restore, contentDescription = null)
+              Spacer(Modifier.width(8.dp))
+              Text("Restaurar desde archivo", textAlign = TextAlign.Center)
+            }
           }
         }
       }
@@ -623,10 +668,13 @@ private fun SettingsTab(
   onToggleSystemNotifications: (Boolean, Context) -> Unit,
   onSaveSettings: (String, String, String, String, String, String, String, String) -> Unit,
   onChangePassword: (String, String, () -> Unit) -> Unit,
+  onSyncNow: () -> Unit,
+  onDisconnectServer: () -> Unit,
   onLogout: () -> Unit,
 ) {
   val nexo = LocalNexoColors.current
   val config = state.config ?: return
+  val minPwdLen = if (state.isServerMode) 8 else 4
   val context = LocalContext.current
   val btPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
   var hasNotifPermission by remember {
@@ -682,48 +730,118 @@ private fun SettingsTab(
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    // Prominent License Link Card inside Settings
-    item {
-      Card(
-        onClick = onOpenLicenseTab,
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
-        border = BorderStroke(1.dp, nexo.mediumBlue.copy(alpha = 0.35f)),
-      ) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(14.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
+    if (state.isServerMode) {
+      item {
+        Card(
+          shape = MaterialTheme.shapes.medium,
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)),
+          border = BorderStroke(1.dp, nexo.mediumBlue.copy(alpha = 0.35f)),
         ) {
-          Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-            Icon(Icons.Outlined.Key, contentDescription = null, tint = nexo.mediumBlue)
-            Spacer(Modifier.width(10.dp))
-            Column {
-              Text("Licencia del Programa", style = MaterialTheme.typography.titleSmall)
-              Text(
-                text = state.licenseStatus.renewalStatusLabel,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+          Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Outlined.CloudDone, contentDescription = null, tint = nexo.mediumBlue)
+                Spacer(Modifier.width(8.dp))
+                Column {
+                  Text("Servidor LAN conectado", style = MaterialTheme.typography.titleSmall)
+                  Text(
+                    text = state.serverBaseUrl,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
+              StatusPill(
+                text = when (state.connectionStatus) {
+                  ServerConnectionStatus.ONLINE -> "En línea"
+                  ServerConnectionStatus.CONNECTING -> "Conectando"
+                  ServerConnectionStatus.RECONNECTING -> "Reconectando"
+                  ServerConnectionStatus.DISCONNECTED -> "Sin enlace"
+                },
+                color = if (state.connectionStatus == ServerConnectionStatus.ONLINE) nexo.profit else nexo.loss,
+                containerColor = if (state.connectionStatus == ServerConnectionStatus.ONLINE) nexo.profitContainer else nexo.lossContainer,
               )
             }
+            if (state.pendingSyncCount > 0) {
+              Text(
+                text = "Operaciones pendientes de envío: ${state.pendingSyncCount}",
+                style = MaterialTheme.typography.labelSmall,
+                color = nexo.warning,
+              )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              Button(
+                onClick = onSyncNow,
+                enabled = !isBusy && !state.isSyncing,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_sync_now_button"),
+              ) {
+                Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (state.isSyncing) "Sincronizando..." else "Sincronizar")
+              }
+              OutlinedButton(
+                onClick = onDisconnectServer,
+                enabled = !isBusy,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_disconnect_server_button"),
+              ) {
+                Icon(Icons.Outlined.LinkOff, contentDescription = null, modifier = Modifier.size(18.dp), tint = nexo.loss)
+                Spacer(Modifier.width(6.dp))
+                Text("Cambiar IP", color = nexo.loss)
+              }
+            }
           }
-          Spacer(Modifier.width(8.dp))
-          Text("Ver / Activar", style = MaterialTheme.typography.labelLarge, color = nexo.mediumBlue, maxLines = 1)
+        }
+      }
+    } else {
+      // Prominent License Link Card inside Settings (local standalone mode only)
+      item {
+        Card(
+          onClick = onOpenLicenseTab,
+          shape = MaterialTheme.shapes.medium,
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+          border = BorderStroke(1.dp, nexo.mediumBlue.copy(alpha = 0.35f)),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+              Icon(Icons.Outlined.Key, contentDescription = null, tint = nexo.mediumBlue)
+              Spacer(Modifier.width(10.dp))
+              Column {
+                Text("Licencia del Programa", style = MaterialTheme.typography.titleSmall)
+                Text(
+                  text = state.licenseStatus.renewalStatusLabel,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+            Spacer(Modifier.width(8.dp))
+            Text("Ver / Activar", style = MaterialTheme.typography.labelLarge, color = nexo.mediumBlue, maxLines = 1)
+          }
         }
       }
     }
-    item {
-      Card(
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, nexo.cardBorder),
-      ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.Settings, contentDescription = null, tint = nexo.mediumBlue)
-            Spacer(Modifier.width(8.dp))
-            Text("Configuración del Negocio", style = MaterialTheme.typography.titleMedium)
-          }
+
+    if (!state.isServerMode || state.isAdmin) {
+      item {
+        Card(
+          shape = MaterialTheme.shapes.medium,
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          border = BorderStroke(1.dp, nexo.cardBorder),
+        ) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(Icons.Outlined.Settings, contentDescription = null, tint = nexo.mediumBlue)
+              Spacer(Modifier.width(8.dp))
+              Text("Configuración del Negocio", style = MaterialTheme.typography.titleMedium)
+            }
 
           OutlinedTextField(
             value = businessName,
@@ -853,6 +971,7 @@ private fun SettingsTab(
         }
       }
     }
+    }
 
     item {
       Card(
@@ -869,7 +988,10 @@ private fun SettingsTab(
           ) {
             Icon(Icons.Outlined.Lock, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("Cambiar contraseña / PIN administrador", textAlign = TextAlign.Center)
+            Text(
+              text = if (state.isServerMode) "Cambiar mi contraseña (mín. 8)" else "Cambiar contraseña / PIN administrador",
+              textAlign = TextAlign.Center,
+            )
           }
           OutlinedButton(
             onClick = onLogout,
@@ -1100,7 +1222,7 @@ private fun SettingsTab(
           OutlinedTextField(
             value = newPwd,
             onValueChange = { newPwd = it; err = null },
-            label = { Text("Nueva contraseña / PIN (mín. 4)") },
+            label = { Text("Nueva contraseña / PIN (mín. $minPwdLen)") },
             visualTransformation = PasswordVisualTransformation(),
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
@@ -1120,7 +1242,7 @@ private fun SettingsTab(
         Button(
           onClick = {
             when {
-              newPwd.length < 4 -> err = "Mínimo 4 caracteres."
+              newPwd.length < minPwdLen -> err = "Mínimo $minPwdLen caracteres."
               newPwd != confirmPwd -> err = "Las nuevas contraseñas no coinciden."
               else -> onChangePassword(currentPwd, newPwd) { showPasswordDialog = false }
             }
@@ -1253,108 +1375,248 @@ private fun UsersManagementTab(
   state: NexoAppState,
   isBusy: Boolean,
   onCreateSeller: (displayName: String, username: String, password: String, onDone: () -> Unit) -> Unit,
+  onCreateServerUser: (displayName: String, username: String, password: String, roleCode: String, onDone: () -> Unit) -> Unit,
+  onUpdateServerUserRole: (userId: Long, roleCode: String, onDone: () -> Unit) -> Unit,
+  onUpdateRolePermissions: (roleId: Long, permissions: List<String>, onDone: () -> Unit) -> Unit,
   onSetUserActive: (userId: Long, active: Boolean) -> Unit,
   onResetUserPassword: (userId: Long, newPassword: String, onDone: () -> Unit) -> Unit,
 ) {
   val nexo = LocalNexoColors.current
+  val minPwdLen = if (state.isServerMode) 8 else 4
   var showNewSellerDialog by remember { mutableStateOf(false) }
-  var resetTarget by remember { mutableStateOf<com.example.data.local.UserAccountEntity?>(null) }
+  var resetTarget by remember { mutableStateOf<Pair<Long, String>?>(null) }
+  var roleTarget by remember { mutableStateOf<ServerUserDto?>(null) }
+  var editingRole by remember { mutableStateOf<ServerRoleDto?>(null) }
+
+  val roleOptions = remember(state.serverRoles) {
+    state.serverRoles.map { it.code }.ifEmpty { listOf("SELLER", "WAREHOUSE", "CASHIER", "ADMIN", "OWNER") }
+  }
 
   LazyColumn(
     modifier = Modifier.fillMaxSize().testTag("mgmt_users_list"),
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    item {
-      Card(
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, nexo.cardBorder),
-      ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.PersonAdd, contentDescription = null, tint = nexo.mediumBlue)
-            Spacer(Modifier.width(8.dp))
-            Text("Cuentas de Vendedores", style = MaterialTheme.typography.titleMedium)
-          }
-          Text(
-            text = "Los vendedores pueden abrir turno, vender, aplicar corte rápido, procesar devoluciones y registrar gastos del turno, sin ver costos, ganancias ni cerrar turno.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          Button(
-            onClick = { showNewSellerDialog = true },
-            enabled = !isBusy && state.licenseStatus.canWrite,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("users_new_seller_button"),
-          ) {
-            Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Crear vendedor")
+    if (!state.isServerMode || state.canManageUsers) {
+      item {
+        Card(
+          shape = MaterialTheme.shapes.medium,
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          border = BorderStroke(1.dp, nexo.cardBorder),
+        ) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(Icons.Outlined.PersonAdd, contentDescription = null, tint = nexo.mediumBlue)
+              Spacer(Modifier.width(8.dp))
+              Text(
+                text = if (state.isServerMode) "Usuarios del Servidor" else "Cuentas de Vendedores",
+                style = MaterialTheme.typography.titleMedium,
+              )
+            }
+            Text(
+              text = if (state.isServerMode) {
+                "Crea usuarios individuales (Dueño, Admin, Almacenero, Vendedor, Cajero) para operar desde sus teléfonos con su propio turno y contraseña (mínimo 8 caracteres)."
+              } else {
+                "Los vendedores pueden abrir turno, vender, aplicar corte rápido, procesar devoluciones y registrar gastos del turno, sin ver costos, ganancias ni cerrar turno."
+              },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(
+              onClick = { showNewSellerDialog = true },
+              enabled = !isBusy && state.licenseStatus.canWrite,
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("users_new_seller_button"),
+            ) {
+              Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(8.dp))
+              Text(if (state.isServerMode) "Crear usuario" else "Crear vendedor")
+            }
           }
         }
       }
     }
 
-    state.users.forEach { user ->
-      val isAdmin = user.role.equals("ADMIN", ignoreCase = true)
-      item(key = user.id) {
-        Card(
-          shape = MaterialTheme.shapes.medium,
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-          border = BorderStroke(1.dp, nexo.cardBorder),
-          modifier = Modifier.testTag("user_card_${user.username}"),
-        ) {
-          Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Column(modifier = Modifier.weight(1f)) {
-                Text(
-                  text = user.displayName,
-                  style = MaterialTheme.typography.titleSmall,
-                  fontWeight = FontWeight.Bold,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                  text = "Usuario: ${user.username}",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-              Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                StatusPill(
-                  text = if (isAdmin) "Administrador" else "Vendedor",
-                  color = if (isAdmin) Color(0xFF064E3B) else nexo.navy,
-                  containerColor = if (isAdmin) nexo.profitContainer else Color(0xFFE0E7FF),
-                )
-                StatusPill(
-                  text = if (user.isActive) "Activo" else "Inactivo",
-                  color = if (user.isActive) nexo.profit else nexo.loss,
-                  containerColor = if (user.isActive) nexo.profitContainer else nexo.lossContainer,
-                )
-              }
-            }
-            if (!isAdmin) {
+    if (state.isServerMode) {
+      state.serverUsers.forEach { user ->
+        val isOwner = user.role.equals("OWNER", ignoreCase = true) || user.role.equals("ADMIN", ignoreCase = true)
+        item(key = "srv_u_${user.id}") {
+          Card(
+            shape = MaterialTheme.shapes.medium,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, nexo.cardBorder),
+            modifier = Modifier.testTag("user_card_${user.username}"),
+          ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
               Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
               ) {
-                OutlinedButton(
-                  onClick = { onSetUserActive(user.id, !user.isActive) },
-                  enabled = !isBusy,
-                  modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("user_toggle_active_${user.username}"),
-                ) {
-                  Text(if (user.isActive) "Desactivar" else "Reactivar", maxLines = 1, softWrap = false)
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = user.displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Text(
+                    text = "Usuario: ${user.username}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
                 }
-                OutlinedButton(
-                  onClick = { resetTarget = user },
-                  enabled = !isBusy,
-                  modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("user_reset_password_${user.username}"),
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                  StatusPill(
+                    text = user.role,
+                    color = if (isOwner) Color(0xFF064E3B) else nexo.navy,
+                    containerColor = if (isOwner) nexo.profitContainer else Color(0xFFE0E7FF),
+                  )
+                  StatusPill(
+                    text = if (user.isActive) "Activo" else "Inactivo",
+                    color = if (user.isActive) nexo.profit else nexo.loss,
+                    containerColor = if (user.isActive) nexo.profitContainer else nexo.lossContainer,
+                  )
+                }
+              }
+              if (state.canManageUsers) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                  Text("Cambiar PIN", maxLines = 1, softWrap = false)
+                  OutlinedButton(
+                    onClick = { roleTarget = user },
+                    enabled = !isBusy,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("user_change_role_${user.username}"),
+                  ) {
+                    Text("Cambiar rol", maxLines = 1, softWrap = false)
+                  }
+                  OutlinedButton(
+                    onClick = { resetTarget = user.id to user.displayName },
+                    enabled = !isBusy,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("user_reset_password_${user.username}"),
+                  ) {
+                    Text("Nueva clave", maxLines = 1, softWrap = false)
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (state.canManageRoles && state.serverRoles.isNotEmpty()) {
+        item(key = "roles_header") {
+          Card(
+            shape = MaterialTheme.shapes.medium,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, nexo.cardBorder),
+          ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.ManageAccounts, contentDescription = null, tint = nexo.mediumBlue)
+                Spacer(Modifier.width(8.dp))
+                Text("Roles y Permisos del Servidor", style = MaterialTheme.typography.titleMedium)
+              }
+              Text(
+                text = "Personaliza qué acciones puede ejecutar cada rol en el servidor.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              state.serverRoles.forEach { role ->
+                Card(
+                  shape = MaterialTheme.shapes.small,
+                  colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+                ) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text("${role.name} (${role.code})", style = MaterialTheme.typography.titleSmall)
+                      Text(
+                        text = "${role.permissions.size} permiso(s)" + if (role.description.isNotBlank()) " • ${role.description}" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                    }
+                    OutlinedButton(
+                      onClick = { editingRole = role },
+                      enabled = !isBusy,
+                      modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                      Text("Permisos")
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    } else {
+      state.users.forEach { user ->
+        val isAdmin = user.role.equals("ADMIN", ignoreCase = true)
+        item(key = user.id) {
+          Card(
+            shape = MaterialTheme.shapes.medium,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, nexo.cardBorder),
+            modifier = Modifier.testTag("user_card_${user.username}"),
+          ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = user.displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Text(
+                    text = "Usuario: ${user.username}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                  StatusPill(
+                    text = if (isAdmin) "Administrador" else "Vendedor",
+                    color = if (isAdmin) Color(0xFF064E3B) else nexo.navy,
+                    containerColor = if (isAdmin) nexo.profitContainer else Color(0xFFE0E7FF),
+                  )
+                  StatusPill(
+                    text = if (user.isActive) "Activo" else "Inactivo",
+                    color = if (user.isActive) nexo.profit else nexo.loss,
+                    containerColor = if (user.isActive) nexo.profitContainer else nexo.lossContainer,
+                  )
+                }
+              }
+              if (!isAdmin) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  OutlinedButton(
+                    onClick = { onSetUserActive(user.id, !user.isActive) },
+                    enabled = !isBusy,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("user_toggle_active_${user.username}"),
+                  ) {
+                    Text(if (user.isActive) "Desactivar" else "Reactivar", maxLines = 1, softWrap = false)
+                  }
+                  OutlinedButton(
+                    onClick = { resetTarget = user.id to user.displayName },
+                    enabled = !isBusy,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("user_reset_password_${user.username}"),
+                  ) {
+                    Text("Cambiar PIN", maxLines = 1, softWrap = false)
+                  }
                 }
               }
             }
@@ -1369,11 +1631,12 @@ private fun UsersManagementTab(
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
+    var selectedRole by remember { mutableStateOf("SELLER") }
     var err by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
       onDismissRequest = { showNewSellerDialog = false },
-      title = { Text("Crear Vendedor") },
+      title = { Text(if (state.isServerMode) "Crear Usuario" else "Crear Vendedor") },
       text = {
         Column(
           modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -1382,7 +1645,7 @@ private fun UsersManagementTab(
           OutlinedTextField(
             value = displayName,
             onValueChange = { displayName = it; err = null },
-            label = { Text("Nombre del vendedor") },
+            label = { Text(if (state.isServerMode) "Nombre completo" else "Nombre del vendedor") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("seller_display_name_input"),
           )
@@ -1393,10 +1656,25 @@ private fun UsersManagementTab(
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("seller_username_input"),
           )
+          if (state.isServerMode) {
+            Text("Rol inicial:", style = MaterialTheme.typography.labelLarge)
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              roleOptions.forEach { code ->
+                FilterChip(
+                  selected = selectedRole.equals(code, ignoreCase = true),
+                  onClick = { selectedRole = code },
+                  label = { Text(code) },
+                )
+              }
+            }
+          }
           OutlinedTextField(
             value = password,
             onValueChange = { password = it; err = null },
-            label = { Text("Contraseña o PIN (mín. 4)") },
+            label = { Text("Contraseña o PIN (mín. $minPwdLen)") },
             visualTransformation = PasswordVisualTransformation(),
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("seller_password_input"),
@@ -1418,10 +1696,13 @@ private fun UsersManagementTab(
         Button(
           onClick = {
             when {
-              displayName.isBlank() -> err = "Ingresa el nombre del vendedor."
+              displayName.isBlank() -> err = "Ingresa el nombre."
               username.trim().length < 3 -> err = "El usuario debe tener al menos 3 caracteres."
-              password.length < 4 -> err = "La contraseña o PIN debe tener al menos 4 caracteres."
+              password.length < minPwdLen -> err = "La contraseña o PIN debe tener al menos $minPwdLen caracteres."
               password != confirmPassword -> err = "Las contraseñas no coinciden."
+              state.isServerMode -> onCreateServerUser(displayName, username, password, selectedRole) {
+                showNewSellerDialog = false
+              }
               else -> onCreateSeller(displayName, username, password) { showNewSellerDialog = false }
             }
           },
@@ -1433,20 +1714,106 @@ private fun UsersManagementTab(
     )
   }
 
-  resetTarget?.let { target ->
-    var newPwd by remember(target.id) { mutableStateOf("") }
-    var confirmPwd by remember(target.id) { mutableStateOf("") }
+  roleTarget?.let { target ->
+    var selectedRole by remember(target.id) { mutableStateOf(target.role) }
+    AlertDialog(
+      onDismissRequest = { roleTarget = null },
+      title = { Text("Cambiar rol: ${target.displayName}") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text("Usuario: ${target.username}", style = MaterialTheme.typography.bodySmall)
+          Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            roleOptions.forEach { code ->
+              FilterChip(
+                selected = selectedRole.equals(code, ignoreCase = true),
+                onClick = { selectedRole = code },
+                label = { Text(code) },
+              )
+            }
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            onUpdateServerUserRole(target.id, selectedRole) { roleTarget = null }
+          },
+          enabled = !isBusy,
+        ) { Text("Guardar rol") }
+      },
+      dismissButton = { TextButton(onClick = { roleTarget = null }) { Text("Cancelar") } },
+    )
+  }
+
+  editingRole?.let { role ->
+    var selectedPerms by remember(role.id) { mutableStateOf(role.permissions.toSet()) }
+    AlertDialog(
+      onDismissRequest = { editingRole = null },
+      title = { Text("Permisos: ${role.name}") },
+      text = {
+        Column(
+          modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          if (state.serverPermissions.isEmpty()) {
+            Text("No hay catálogo de permisos disponible.", style = MaterialTheme.typography.bodySmall)
+          } else {
+            state.serverPermissions.forEach { perm ->
+              val checked = perm.code in selectedPerms
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Checkbox(
+                  checked = checked,
+                  onCheckedChange = { isChecked ->
+                    selectedPerms = if (isChecked) selectedPerms + perm.code else selectedPerms - perm.code
+                  },
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(perm.code, style = MaterialTheme.typography.labelMedium)
+                  if (perm.description.isNotBlank()) {
+                    Text(
+                      text = perm.description,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            onUpdateRolePermissions(role.id, selectedPerms.toList()) { editingRole = null }
+          },
+          enabled = !isBusy,
+        ) { Text("Guardar") }
+      },
+      dismissButton = { TextButton(onClick = { editingRole = null }) { Text("Cancelar") } },
+    )
+  }
+
+  resetTarget?.let { (targetId, targetName) ->
+    var newPwd by remember(targetId) { mutableStateOf("") }
+    var confirmPwd by remember(targetId) { mutableStateOf("") }
     var err by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
       onDismissRequest = { resetTarget = null },
-      title = { Text("Cambiar PIN: ${target.displayName}") },
+      title = { Text(if (state.isServerMode) "Nueva contraseña: $targetName" else "Cambiar PIN: $targetName") },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           OutlinedTextField(
             value = newPwd,
             onValueChange = { newPwd = it; err = null },
-            label = { Text("Nueva contraseña / PIN (mín. 4)") },
+            label = { Text("Nueva contraseña / PIN (mín. $minPwdLen)") },
             visualTransformation = PasswordVisualTransformation(),
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("reset_password_input"),
@@ -1468,9 +1835,9 @@ private fun UsersManagementTab(
         Button(
           onClick = {
             when {
-              newPwd.length < 4 -> err = "Mínimo 4 caracteres."
+              newPwd.length < minPwdLen -> err = "Mínimo $minPwdLen caracteres."
               newPwd != confirmPwd -> err = "Las contraseñas no coinciden."
-              else -> onResetUserPassword(target.id, newPwd) { resetTarget = null }
+              else -> onResetUserPassword(targetId, newPwd) { resetTarget = null }
             }
           },
           enabled = !isBusy,

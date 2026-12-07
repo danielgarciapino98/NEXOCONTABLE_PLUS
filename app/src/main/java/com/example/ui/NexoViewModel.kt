@@ -36,12 +36,25 @@ import com.example.data.local.PaymentMethod
 import com.example.data.local.PrinterTextEncoding
 import com.example.data.local.ProductEntity
 import com.example.data.local.PurchaseWithItems
+import com.example.data.local.SaleEntity
+import com.example.data.local.SaleItemEntity
 import com.example.data.local.SaleWithItems
+import com.example.data.local.ServerSessionConfig
 import com.example.data.local.UserAccountEntity
 import com.example.data.local.WorkShiftEntity
 import com.example.data.pdf.PdfGenerator
 import com.example.data.pdf.ReportPayload
 import com.example.data.pdf.ReportType
+import com.example.data.remote.DiscoveredLanServer
+import com.example.data.remote.NexoSyncManager
+import com.example.data.remote.ServerAssignmentDto
+import com.example.data.remote.ServerCashRegisterDto
+import com.example.data.remote.ServerConnectionStatus
+import com.example.data.remote.ServerOverviewDto
+import com.example.data.remote.ServerPermissionDto
+import com.example.data.remote.ServerRoleDto
+import com.example.data.remote.ServerSyncSnapshot
+import com.example.data.remote.ServerUserDto
 import com.example.data.repository.CashAuditSnapshot
 import com.example.data.repository.CashSummary
 import com.example.data.repository.InventoryAuditDraftLine
@@ -61,6 +74,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
@@ -72,19 +86,51 @@ import java.nio.charset.StandardCharsets
 
 sealed interface AuthGateState {
   data object Loading : AuthGateState
+  data object NeedsServerPairing : AuthGateState
   data object NeedsSetup : AuthGateState
   data class NeedsLogin(
     val businessName: String,
     val ownerName: String,
     val usernameHint: String = "admin",
-  ) : AuthGateState
+    val serverBaseUrl: String = "",
+  ) : AuthGateState {
+    val isServerLogin: Boolean get() = serverBaseUrl.isNotBlank()
+  }
   data class Authenticated(
     val username: String,
     val role: String = "ADMIN",
     val displayName: String = username,
+    val permissions: List<String> = emptyList(),
+    val isServerMode: Boolean = false,
   ) : AuthGateState {
-    val isSeller: Boolean get() = role.equals("SELLER", ignoreCase = true)
-    val isAdmin: Boolean get() = !isSeller
+    val isSeller: Boolean
+      get() = if (isServerMode) {
+        !isAdmin && role.equals("SELLER", ignoreCase = true)
+      } else {
+        role.equals("SELLER", ignoreCase = true)
+      }
+    val isAdmin: Boolean
+      get() = if (isServerMode) {
+        "business.admin" in permissions ||
+          role.equals("OWNER", ignoreCase = true) ||
+          role.equals("ADMIN", ignoreCase = true)
+      } else {
+        !role.equals("SELLER", ignoreCase = true)
+      }
+
+    fun hasPermission(code: String): Boolean {
+      if (!isServerMode) {
+        return if (isAdmin) true else code in setOf(
+          "catalog.read",
+          "sales.create",
+          "expenses.create",
+          "cash.operate",
+          "reports.read.own",
+          "sync.use",
+        )
+      }
+      return "business.admin" in permissions || code in permissions
+    }
   }
 }
 
@@ -111,9 +157,43 @@ data class NexoAppState(
   val systemNotificationsEnabled: Boolean = true,
   val notificationPermissionRequested: Boolean = false,
   val workShifts: List<WorkShiftEntity> = emptyList(),
+  val isServerMode: Boolean = false,
+  val serverBaseUrl: String = "",
+  val connectionStatus: ServerConnectionStatus = ServerConnectionStatus.DISCONNECTED,
+  val isSyncing: Boolean = false,
+  val isScanningLan: Boolean = false,
+  val discoveredServers: List<DiscoveredLanServer> = emptyList(),
+  val pendingSyncCount: Int = 0,
+  val warehouseStockByProductId: Map<Long, Double> = emptyMap(),
+  val myAssignedStockByProductId: Map<Long, Double> = emptyMap(),
+  val cashRegisters: List<ServerCashRegisterDto> = emptyList(),
+  val activeRegisterId: Long? = null,
+  val serverUsers: List<ServerUserDto> = emptyList(),
+  val serverRoles: List<ServerRoleDto> = emptyList(),
+  val serverPermissions: List<ServerPermissionDto> = emptyList(),
+  val serverAssignments: List<ServerAssignmentDto> = emptyList(),
+  val serverOverview: ServerOverviewDto? = null,
+  val lastSyncError: String? = null,
 ) {
   val isSeller: Boolean get() = (authState as? AuthGateState.Authenticated)?.isSeller == true
-  val isAdmin: Boolean get() = !isSeller
+  val isAdmin: Boolean get() = (authState as? AuthGateState.Authenticated)?.isAdmin ?: true
+  fun hasPermission(code: String): Boolean =
+    (authState as? AuthGateState.Authenticated)?.hasPermission(code) == true
+  val canSell: Boolean get() = hasPermission("sales.create")
+  val canCreateExpense: Boolean get() = hasPermission("expenses.create")
+  val canOperateCash: Boolean get() = hasPermission("cash.operate") || hasPermission("sales.create")
+  val canCloseSelfShift: Boolean get() = hasPermission("shifts.close.self") || hasPermission("business.admin") || (!isServerMode && isAdmin)
+  val canCloseGlobal: Boolean get() = hasPermission("cash.close") || (!isServerMode && isAdmin)
+  val canReadCatalog: Boolean get() = hasPermission("catalog.read") || !isServerMode
+  val canManageCatalog: Boolean get() = hasPermission("catalog.write") || (!isServerMode && isAdmin)
+  val canReadWarehouse: Boolean get() = hasPermission("warehouse.read") || (!isServerMode && isAdmin)
+  val canWriteWarehouse: Boolean get() = hasPermission("warehouse.write") || (!isServerMode && isAdmin)
+  val canAssignInventory: Boolean get() = hasPermission("inventory.assign") || (!isServerMode && isAdmin)
+  val canManageUsers: Boolean get() = hasPermission("users.manage") || (!isServerMode && isAdmin)
+  val canManageRoles: Boolean get() = hasPermission("roles.manage")
+  val canReadAllReports: Boolean get() = hasPermission("reports.read.all") || (!isServerMode && isAdmin)
+  val canViewInventoryTab: Boolean get() = canReadWarehouse || canManageCatalog || canAssignInventory || (!isServerMode && isAdmin)
+  val canViewFinanceTab: Boolean get() = canCreateExpense || canWriteWarehouse || (!isServerMode && isAdmin)
   val hasMovements: Boolean
     get() = sales.isNotEmpty() || purchases.isNotEmpty() || expenses.isNotEmpty() ||
       movements.isNotEmpty() || cashMovements.isNotEmpty()
@@ -144,11 +224,19 @@ class NexoViewModel(
   private val imageStore: LocalImageStore,
   private val licenseVault: LicenseCodeVault? = null,
   private val appUpdateManager: AppUpdateManager? = null,
+  private val syncManager: NexoSyncManager? = null,
 ) : ViewModel() {
 
   init {
     viewModelScope.launch {
       runCatching { repository.syncObservedTime() }
+      syncManager?.let { manager ->
+        val cfg = runCatching { manager.sessionFlow.first() }.getOrNull()
+        if (cfg != null && cfg.isAuthenticated && !cfg.localStandaloneMode) {
+          manager.startPeriodicSyncIfNeeded()
+          runCatching { manager.pullAll() }
+        }
+      }
     }
   }
 
@@ -244,36 +332,132 @@ class NexoViewModel(
   val licenseReserve: StateFlow<LicenseReserveState> = licenseVault?.state
     ?: MutableStateFlow(LicenseReserveState()).asStateFlow()
 
+  private val serverStage1Flow: Flow<ServerSyncSnapshot> = if (syncManager == null) {
+    flowOf(ServerSyncSnapshot(session = ServerSessionConfig(localStandaloneMode = true)))
+  } else {
+    val core = combine(
+      syncManager.sessionFlow,
+      syncManager.connectionStatus,
+      syncManager.isSyncing,
+      syncManager.isScanningLan,
+      syncManager.discoveredServers,
+    ) { sess, conn, syncing, scanning, discovered ->
+      ServerSyncSnapshot(
+        session = sess,
+        connectionStatus = conn,
+        isSyncing = syncing,
+        isScanningLan = scanning,
+        discoveredServers = discovered,
+      )
+    }
+    val stockAndCash = combine(
+      syncManager.warehouseStock,
+      syncManager.myAssignedStock,
+      syncManager.cashRegisters,
+      syncManager.pendingOpsFlow,
+      syncManager.lastSyncError,
+    ) { wh, mine, regs, ops, err ->
+      Penta(wh, mine, regs, ops.size, err)
+    }
+    val adminData = combine(
+      syncManager.serverUsers,
+      syncManager.serverRoles,
+      syncManager.serverPermissions,
+      syncManager.serverAssignments,
+      syncManager.serverOverview,
+    ) { users, roles, perms, assigns, overview ->
+      Penta(users, roles, perms, assigns, overview)
+    }
+    combine(core, stockAndCash, adminData) { c, sc, ad ->
+      c.copy(
+        warehouseStockByProductId = sc.first,
+        myAssignedStockByProductId = sc.second,
+        cashRegisters = sc.third,
+        pendingOpsCount = sc.fourth,
+        lastSyncError = sc.fifth,
+        serverUsers = ad.first,
+        serverRoles = ad.second,
+        serverPermissions = ad.third,
+        serverAssignments = ad.fourth,
+        serverOverview = ad.fifth,
+      )
+    }
+  }
+
   val appState: StateFlow<NexoAppState> = combine(
     baseDataFlow,
     financeDataFlow,
     auditDataFlow,
     runtimeMetaFlow,
-  ) { base, fin, aud, runtimeMeta ->
+    serverStage1Flow,
+  ) { base, fin, aud, runtimeMeta, srv ->
     val config = base.first
     val loggedUser = base.second
     val users = base.fifth
-    val activeAccount = loggedUser?.let { uname ->
-      users.firstOrNull { it.username.equals(uname, ignoreCase = true) && it.isActive }
+    val session = srv.session
+    val inServerMode = syncManager != null && !session.localStandaloneMode
+
+    val authState = if (inServerMode) {
+      when {
+        !session.isPaired -> AuthGateState.NeedsServerPairing
+        !session.isAuthenticated -> AuthGateState.NeedsLogin(
+          businessName = config?.businessName ?: "Nexo Contable Pro",
+          ownerName = config?.ownerName ?: "Servidor LAN",
+          usernameHint = "",
+          serverBaseUrl = session.serverBaseUrl,
+        )
+        else -> AuthGateState.Authenticated(
+          username = session.username,
+          role = session.userRole.ifBlank { "SELLER" },
+          displayName = session.displayName.ifBlank { session.username },
+          permissions = session.permissions,
+          isServerMode = true,
+        )
+      }
+    } else {
+      val activeAccount = loggedUser?.let { uname ->
+        users.firstOrNull { it.username.equals(uname, ignoreCase = true) && it.isActive }
+      }
+      val loginHint = users.firstOrNull { it.role.equals("ADMIN", ignoreCase = true) && it.isActive }?.username
+        ?: users.firstOrNull { it.isActive }?.username
+        ?: "admin"
+      when {
+        config == null -> AuthGateState.NeedsSetup
+        loggedUser.isNullOrBlank() || activeAccount == null ->
+          AuthGateState.NeedsLogin(config.businessName, config.ownerName, loginHint)
+        else -> AuthGateState.Authenticated(
+          username = activeAccount.username,
+          role = activeAccount.role,
+          displayName = activeAccount.displayName.ifBlank { activeAccount.username },
+          permissions = emptyList(),
+          isServerMode = false,
+        )
+      }
     }
-    val loginHint = users.firstOrNull { it.role.equals("ADMIN", ignoreCase = true) && it.isActive }?.username
-      ?: users.firstOrNull { it.isActive }?.username
-      ?: "admin"
-    val authState = when {
-      config == null -> AuthGateState.NeedsSetup
-      loggedUser.isNullOrBlank() || activeAccount == null ->
-        AuthGateState.NeedsLogin(config.businessName, config.ownerName, loginHint)
-      else -> AuthGateState.Authenticated(
-        username = activeAccount.username,
-        role = activeAccount.role,
-        displayName = activeAccount.displayName.ifBlank { activeAccount.username },
+
+    val licenseStatus = if (inServerMode) {
+      LicenseStatus.Active(
+        payload = com.example.core.LicensePayload(
+          version = 1,
+          licenseId = "SERVER",
+          businessName = config?.businessName.orEmpty(),
+          deviceId = "LAN",
+          plan = "SERVIDOR_LAN",
+          months = 12,
+          isMigration = false,
+          issuedAt = 0L,
+          expiresAt = Long.MAX_VALUE / 2,
+        ),
+        activatedAt = 0L,
+        daysRemaining = 365,
+      )
+    } else {
+      repository.evaluateLicense(
+        config = config,
+        nowMs = runtimeMeta.first,
+        maxObservedPrefMs = fin.fifth,
       )
     }
-    val licenseStatus = repository.evaluateLicense(
-      config = config,
-      nowMs = runtimeMeta.first,
-      maxObservedPrefMs = fin.fifth,
-    )
     val cashSummary = repository.computeCashSummary(fin.fourth)
 
     NexoAppState(
@@ -299,6 +483,23 @@ class NexoViewModel(
       systemNotificationsEnabled = runtimeMeta.fifth.first,
       notificationPermissionRequested = runtimeMeta.fifth.second,
       workShifts = runtimeMeta.fifth.third,
+      isServerMode = inServerMode,
+      serverBaseUrl = session.serverBaseUrl,
+      connectionStatus = srv.connectionStatus,
+      isSyncing = srv.isSyncing,
+      isScanningLan = srv.isScanningLan,
+      discoveredServers = srv.discoveredServers,
+      pendingSyncCount = srv.pendingOpsCount,
+      warehouseStockByProductId = srv.warehouseStockByProductId,
+      myAssignedStockByProductId = srv.myAssignedStockByProductId,
+      cashRegisters = srv.cashRegisters,
+      activeRegisterId = session.activeRegisterId,
+      serverUsers = srv.serverUsers,
+      serverRoles = srv.serverRoles,
+      serverPermissions = srv.serverPermissions,
+      serverAssignments = srv.serverAssignments,
+      serverOverview = srv.serverOverview,
+      lastSyncError = srv.lastSyncError,
     )
   }.stateIn(
     scope = viewModelScope,
@@ -571,13 +772,85 @@ class NexoViewModel(
     }
   }
 
+  fun scanLanServers() {
+    val manager = syncManager ?: return
+    if (appState.value.isScanningLan) return
+    viewModelScope.launch {
+      manager.scanLanServers()
+        .onSuccess { found ->
+          if (found.isEmpty()) notify("No se encontraron servidores en esta red Wi-Fi. Verifica que el servidor esté ejecutándose.")
+        }
+        .onFailure { notify(it.message ?: "Error al buscar servidores en la red") }
+    }
+  }
+
+  fun pairWithServer(rawUrlOrQr: String, onPaired: () -> Unit = {}) {
+    val manager = syncManager ?: return
+    if (_isBusy.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        manager.probeAndPair(rawUrlOrQr)
+          .onSuccess { info ->
+            notify("Conectado a ${info.service}")
+            onPaired()
+          }
+          .onFailure {
+            notify(it.message ?: "No se pudo conectar al servidor")
+          }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun useLocalStandaloneMode() {
+    val manager = syncManager ?: return
+    viewModelScope.launch {
+      manager.enableLocalStandaloneMode()
+    }
+  }
+
+  fun switchToServerMode() {
+    val manager = syncManager ?: return
+    viewModelScope.launch {
+      manager.exitLocalStandaloneMode()
+    }
+  }
+
+  fun disconnectServer() {
+    val manager = syncManager ?: return
+    viewModelScope.launch {
+      resetAllSaleCarts()
+      _purchaseCart.value = emptyList()
+      manager.disconnectServer()
+      notify("Servidor desvinculado")
+    }
+  }
+
+  fun syncNow() {
+    val manager = syncManager ?: return
+    if (!appState.value.isServerMode) return
+    viewModelScope.launch {
+      manager.pullAll()
+        .onSuccess { notify("Datos sincronizados con el servidor") }
+        .onFailure { notify(it.message ?: "No se pudo sincronizar ahora") }
+    }
+  }
+
   fun login(username: String, password: String) {
     if (_isBusy.value) return
     viewModelScope.launch {
       _isBusy.value = true
       try {
-        repository.login(username, password)
-          .onFailure { notify(it.message ?: "Credenciales inválidas") }
+        if (appState.value.isServerMode && syncManager != null) {
+          syncManager.login(username, password)
+            .onSuccess { notify("Bienvenido, ${it.displayName}") }
+            .onFailure { notify(it.message ?: "No se pudo iniciar sesión en el servidor") }
+        } else {
+          repository.login(username, password)
+            .onFailure { notify(it.message ?: "Credenciales inválidas") }
+        }
       } finally {
         _isBusy.value = false
       }
@@ -659,13 +932,25 @@ class NexoViewModel(
     viewModelScope.launch {
       resetAllSaleCarts()
       _purchaseCart.value = emptyList()
-      repository.logout()
+      if (appState.value.isServerMode && syncManager != null) {
+        syncManager.logout()
+      } else {
+        repository.logout()
+      }
     }
   }
 
   private fun requireAdminAccess(actionLabel: String = "Esta función"): Boolean {
     if (appState.value.isSeller) {
       notify("$actionLabel solo está disponible para el administrador.")
+      return false
+    }
+    return true
+  }
+
+  private fun requirePermission(permission: String, actionLabel: String): Boolean {
+    if (!appState.value.hasPermission(permission)) {
+      notify("$actionLabel requiere permiso ($permission).")
       return false
     }
     return true
@@ -719,20 +1004,62 @@ class NexoViewModel(
     displayName: String,
     username: String,
     password: String,
+    roleCode: String = "SELLER",
     onDone: () -> Unit = {},
   ) {
-    if (!requireAdminAccess("Crear vendedores")) return
+    if (!requirePermission("users.manage", "Crear usuarios")) return
     if (_isBusy.value) return
     val caller = currentAuthUsername()
     viewModelScope.launch {
       _isBusy.value = true
       try {
-        repository.createSellerUser(displayName, username, password, callerUsername = caller)
-          .onSuccess {
-            notify("Vendedor ${it.displayName} creado")
-            onDone()
-          }
-          .onFailure { notify(it.message ?: "No se pudo crear el vendedor") }
+        if (appState.value.isServerMode && syncManager != null) {
+          syncManager.createUser(username, displayName, password, roleCode)
+            .onSuccess {
+              notify("Usuario $displayName ($roleCode) creado en servidor")
+              onDone()
+            }
+            .onFailure { notify(it.message ?: "No se pudo crear el usuario") }
+        } else {
+          repository.createSellerUser(displayName, username, password, callerUsername = caller)
+            .onSuccess {
+              notify("Vendedor ${it.displayName} creado")
+              onDone()
+            }
+            .onFailure { notify(it.message ?: "No se pudo crear el vendedor") }
+        }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun updateServerUserRole(userId: Long, roleCode: String, onDone: () -> Unit = {}) {
+    val manager = syncManager ?: return
+    if (!requirePermission("users.manage", "Cambiar rol")) return
+    if (_isBusy.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        manager.updateUserRole(userId, roleCode)
+          .onSuccess { notify("Rol actualizado a $roleCode"); onDone() }
+          .onFailure { notify(it.message ?: "No se pudo actualizar el rol") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun updateRolePermissions(roleId: Long, permissions: List<String>, onDone: () -> Unit = {}) {
+    val manager = syncManager ?: return
+    if (!requirePermission("roles.manage", "Editar permisos")) return
+    if (_isBusy.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        manager.updateRolePermissions(roleId, permissions)
+          .onSuccess { notify("Permisos de rol actualizados"); onDone() }
+          .onFailure { notify(it.message ?: "No se pudieron guardar los permisos") }
       } finally {
         _isBusy.value = false
       }
@@ -756,18 +1083,27 @@ class NexoViewModel(
   }
 
   fun resetUserPassword(userId: Long, newPassword: String, onDone: () -> Unit = {}) {
-    if (!requireAdminAccess("Restablecer contraseñas")) return
+    if (!requirePermission("users.manage", "Restablecer contraseñas")) return
     if (_isBusy.value) return
     val caller = currentAuthUsername()
     viewModelScope.launch {
       _isBusy.value = true
       try {
-        repository.resetUserPassword(userId, newPassword, callerUsername = caller)
-          .onSuccess {
-            notify("Contraseña actualizada")
-            onDone()
-          }
-          .onFailure { notify(it.message ?: "No se pudo actualizar la contraseña") }
+        if (appState.value.isServerMode && syncManager != null) {
+          syncManager.resetUserCredentials(userId, newPassword)
+            .onSuccess {
+              notify("Contraseña actualizada y usuario reactivado en servidor")
+              onDone()
+            }
+            .onFailure { notify(it.message ?: "No se pudo actualizar la contraseña") }
+        } else {
+          repository.resetUserPassword(userId, newPassword, callerUsername = caller)
+            .onSuccess {
+              notify("Contraseña actualizada")
+              onDone()
+            }
+            .onFailure { notify(it.message ?: "No se pudo actualizar la contraseña") }
+        }
       } finally {
         _isBusy.value = false
       }
@@ -880,31 +1216,100 @@ class NexoViewModel(
     keepExistingImageWhenNull: Boolean = true,
     onSaved: () -> Unit,
   ) {
-    if (!requireAdminAccess("Gestionar inventario")) return
+    if (!requirePermission("catalog.write", "Gestionar inventario")) return
     if (_isBusy.value) return
     val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
     viewModelScope.launch {
       _isBusy.value = true
       try {
-        repository.saveProduct(
-          existingId = existingId,
-          code = code,
-          name = name,
-          description = description,
-          category = category,
-          costPriceCents = costPriceCents,
-          salePriceCents = salePriceCents,
-          initialStock = initialStock,
-          minStock = minStock,
-          performedBy = user,
-          imagePath = imagePath,
-          keepExistingImageWhenNull = keepExistingImageWhenNull,
-        ).onSuccess {
-          notify(if (existingId == null) "Producto registrado" else "Producto actualizado")
-          onSaved()
-        }.onFailure {
-          notify(it.message ?: "Error guardando producto")
+        if (appState.value.isServerMode && syncManager != null) {
+          if (existingId != null) {
+            notify("La edición de catálogo en servidor aún no está habilitada; usa Entrada de almacén para sumar stock.")
+          } else {
+            syncManager.createProduct(
+              code = code,
+              name = name,
+              description = description,
+              category = category,
+              costPriceCents = costPriceCents,
+              salePriceCents = salePriceCents,
+              minStock = minStock,
+              initialQuantity = initialStock,
+            ).onSuccess {
+              notify("Producto registrado en servidor (Almacén general)")
+              onSaved()
+            }.onFailure {
+              notify(it.message ?: "Error registrando producto en servidor")
+            }
+          }
+        } else {
+          repository.saveProduct(
+            existingId = existingId,
+            code = code,
+            name = name,
+            description = description,
+            category = category,
+            costPriceCents = costPriceCents,
+            salePriceCents = salePriceCents,
+            initialStock = initialStock,
+            minStock = minStock,
+            performedBy = user,
+            imagePath = imagePath,
+            keepExistingImageWhenNull = keepExistingImageWhenNull,
+          ).onSuccess {
+            notify(if (existingId == null) "Producto registrado" else "Producto actualizado")
+            onSaved()
+          }.onFailure {
+            notify(it.message ?: "Error guardando producto")
+          }
         }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun postWarehouseReceipt(
+    items: List<Pair<Long, Double>>,
+    reason: String,
+    onDone: () -> Unit = {},
+  ) {
+    val manager = syncManager ?: return
+    if (!requirePermission("warehouse.write", "Registrar entrada en almacén")) return
+    if (_isBusy.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        manager.postWarehouseReceipt(items, reason)
+          .onSuccess { queuedOffline ->
+            notify(if (queuedOffline) "Entrada guardada sin conexión (pendiente de sincronizar)" else "Entrada en almacén registrada")
+            onDone()
+          }
+          .onFailure { notify(it.message ?: "No se pudo registrar la entrada en almacén") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun postInventoryAssignment(
+    sellerUserId: Long,
+    items: List<Pair<Long, Double>>,
+    notes: String,
+    onDone: () -> Unit = {},
+  ) {
+    val manager = syncManager ?: return
+    if (!requirePermission("inventory.assign", "Asignar inventario a vendedor")) return
+    if (_isBusy.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        manager.postAssignment(sellerUserId, items, notes)
+          .onSuccess { queuedOffline ->
+            notify(if (queuedOffline) "Asignación guardada en cola offline" else "Inventario asignado al vendedor")
+            onDone()
+          }
+          .onFailure { notify(it.message ?: "No se pudo asignar el inventario") }
       } finally {
         _isBusy.value = false
       }
@@ -1292,6 +1697,14 @@ class NexoViewModel(
     }
   }
 
+  private fun effectiveSaleStock(product: ProductEntity): Double {
+    return if (appState.value.isServerMode) {
+      appState.value.myAssignedStockByProductId[product.id] ?: 0.0
+    } else {
+      product.stock
+    }
+  }
+
   // POS Sale Cart
   fun addToSaleCart(product: ProductEntity, quantity: Double = 1.0): Boolean {
     if (quantity <= 0.0 || !quantity.isFinite()) {
@@ -1299,25 +1712,33 @@ class NexoViewModel(
       return false
     }
     val liveProduct = appState.value.products.find { it.id == product.id } ?: product
-    if (liveProduct.stock <= 0.0) {
-      notify("${liveProduct.name} está agotado y no tiene existencias disponibles")
+    val availableStock = effectiveSaleStock(liveProduct)
+    if (availableStock <= 0.0) {
+      notify(
+        if (appState.value.isServerMode) {
+          "${liveProduct.name} no tiene stock asignado a tu usuario"
+        } else {
+          "${liveProduct.name} está agotado y no tiene existencias disponibles"
+        }
+      )
       return false
     }
+    val productForCart = liveProduct.copy(stock = availableStock)
     val current = _saleCart.value.toMutableList()
     val idx = current.indexOfFirst { it.product.id == liveProduct.id }
     if (idx >= 0) {
       val nextQty = current[idx].quantity + quantity
-      if (nextQty > liveProduct.stock + 0.0001) {
-        notify("Stock máximo disponible alcanzado para ${liveProduct.name} (${Formatters.formatQuantity(liveProduct.stock)})")
+      if (nextQty > availableStock + 0.0001) {
+        notify("Stock máximo disponible alcanzado para ${liveProduct.name} (${Formatters.formatQuantity(availableStock)})")
         return false
       }
-      current[idx] = current[idx].copy(product = liveProduct, quantity = nextQty)
+      current[idx] = current[idx].copy(product = productForCart, quantity = nextQty)
     } else {
-      if (quantity > liveProduct.stock + 0.0001) {
-        notify("Cantidad supera el stock disponible (${Formatters.formatQuantity(liveProduct.stock)})")
+      if (quantity > availableStock + 0.0001) {
+        notify("Cantidad supera el stock disponible (${Formatters.formatQuantity(availableStock)})")
         return false
       }
-      current.add(SaleCartEntry(liveProduct, quantity))
+      current.add(SaleCartEntry(productForCart, quantity))
     }
     setActiveSaleCartItems(current)
     return true
@@ -1332,11 +1753,12 @@ class NexoViewModel(
     val idx = current.indexOfFirst { it.product.id == productId }
     if (idx >= 0) {
       val product = appState.value.products.find { it.id == productId } ?: current[idx].product
-      if (newQty > product.stock + 0.0001) {
-        notify("Cantidad supera el stock disponible (${Formatters.formatQuantity(product.stock)})")
+      val availableStock = effectiveSaleStock(product)
+      if (newQty > availableStock + 0.0001) {
+        notify("Cantidad supera el stock disponible (${Formatters.formatQuantity(availableStock)})")
         return
       }
-      current[idx] = current[idx].copy(product = product, quantity = newQty)
+      current[idx] = current[idx].copy(product = product.copy(stock = availableStock), quantity = newQty)
       setActiveSaleCartItems(current)
     }
   }
@@ -1359,8 +1781,9 @@ class NexoViewModel(
     onDone: () -> Unit = {},
   ) {
     if (_isBusy.value) return
-    val lines = _saleCart.value.map { SaleCartLine(it.product.id, it.quantity) }
-    val depletedNames = _saleCart.value
+    val cartSnapshot = _saleCart.value
+    val lines = cartSnapshot.map { SaleCartLine(it.product.id, it.quantity) }
+    val depletedNames = cartSnapshot
       .filter { (it.product.stock - it.quantity) <= 0.0001 }
       .map { it.product.name }
       .distinct()
@@ -1368,36 +1791,111 @@ class NexoViewModel(
     viewModelScope.launch {
       _isBusy.value = true
       try {
-        repository.confirmSale(
-          lines = lines,
-          discountCents = discountCents,
-          paymentMethod = paymentMethod,
-          amountPaidCents = amountPaidCents,
-          notes = notes,
-          performedBy = user,
-          customerName = customerName,
-          paymentAccountId = paymentAccountId,
-        ).onSuccess { sale ->
-          if (_saleCartTabs.value.size > 1) {
-            closeSaleCart(_activeSaleCartIndex.value)
-          } else {
-            closeSaleCart(0)
+        if (appState.value.isServerMode && syncManager != null) {
+          if (!requirePermission("sales.create", "Registrar ventas")) return@launch
+          val cfg = appState.value.config
+          val currencyCode = cfg?.currencyCode ?: "CUP"
+          val currencySymbol = cfg?.currencySymbol ?: "CUP "
+          val now = System.currentTimeMillis()
+          val subtotal = cartSnapshot.sumOf { kotlin.math.round(it.product.salePriceCents * it.quantity).toLong() }
+          val totalCost = cartSnapshot.sumOf { kotlin.math.round(it.product.costPriceCents * it.quantity).toLong() }
+          syncManager.postSale(
+            lines = lines,
+            customerName = customerName,
+            paymentMethod = paymentMethod,
+            amountPaidCents = amountPaidCents,
+            discountCents = discountCents,
+            notes = notes,
+            paymentAccountId = paymentAccountId,
+          ).onSuccess { (resp, queuedOffline) ->
+            if (_saleCartTabs.value.size > 1) {
+              closeSaleCart(_activeSaleCartIndex.value)
+            } else {
+              closeSaleCart(0)
+            }
+            val receiptNum = resp?.receiptNumber ?: "OFFLINE-${now % 100000}"
+            val resolvedTotal = resp?.totalCents ?: (subtotal - discountCents).coerceAtLeast(0L)
+            val resolvedChange = resp?.changeCents ?: (amountPaidCents - resolvedTotal).coerceAtLeast(0L)
+            val syntheticSale = SaleWithItems(
+              sale = SaleEntity(
+                id = resp?.saleId ?: now,
+                receiptNumber = receiptNum,
+                clientOperationId = "srv-$now",
+                customerName = customerName,
+                currencyCode = currencyCode,
+                currencySymbol = currencySymbol,
+                subtotalCents = resp?.subtotalCents ?: subtotal,
+                discountCents = resp?.discountCents ?: discountCents,
+                totalCents = resolvedTotal,
+                totalCostCents = totalCost,
+                grossProfitCents = resolvedTotal - totalCost,
+                paymentMethod = paymentMethod.label,
+                paymentAccountId = paymentAccountId,
+                amountPaidCents = amountPaidCents,
+                changeCents = resolvedChange,
+                notes = notes,
+                performedBy = user,
+                timestamp = now,
+                shiftId = activeShift.value?.id,
+              ),
+              items = cartSnapshot.map { entry ->
+                val lineTot = kotlin.math.round(entry.product.salePriceCents * entry.quantity).toLong()
+                val lineCost = kotlin.math.round(entry.product.costPriceCents * entry.quantity).toLong()
+                SaleItemEntity(
+                  saleId = resp?.saleId ?: now,
+                  productId = entry.product.id,
+                  productCodeSnapshot = entry.product.code,
+                  productNameSnapshot = entry.product.name,
+                  quantity = entry.quantity,
+                  unitPriceCents = entry.product.salePriceCents,
+                  unitCostCents = entry.product.costPriceCents,
+                  lineTotalCents = lineTot,
+                  lineCostCents = lineCost,
+                )
+              },
+            )
+            reconcileSaleCartsWithStock(syncManager.myAssignedStock.value)
+            _lastCompletedSale.value = syntheticSale
+            notify(
+              if (queuedOffline) "Venta guardada sin conexión (pendiente de sincronizar)"
+              else "Venta $receiptNum confirmada en servidor"
+            )
+            onDone()
+          }.onFailure {
+            notify(it.message ?: "Error al confirmar la venta en servidor")
           }
-          val cartNotes = reconcileSaleCartsWithStock(repository.getStockSnapshot())
-          _lastCompletedSale.value = sale
-          val depletedNotice = if (cartNotes.isNotEmpty()) {
-            " • ${cartNotes.take(2).joinToString("; ")}" +
-              if (cartNotes.size > 2) " (+${cartNotes.size - 2})" else ""
-          } else if (depletedNames.isNotEmpty()) {
-            " • Agotado: ${depletedNames.take(3).joinToString(", ")}" +
-              if (depletedNames.size > 3) " (+${depletedNames.size - 3})" else ""
-          } else {
-            ""
+        } else {
+          repository.confirmSale(
+            lines = lines,
+            discountCents = discountCents,
+            paymentMethod = paymentMethod,
+            amountPaidCents = amountPaidCents,
+            notes = notes,
+            performedBy = user,
+            customerName = customerName,
+            paymentAccountId = paymentAccountId,
+          ).onSuccess { sale ->
+            if (_saleCartTabs.value.size > 1) {
+              closeSaleCart(_activeSaleCartIndex.value)
+            } else {
+              closeSaleCart(0)
+            }
+            val cartNotes = reconcileSaleCartsWithStock(repository.getStockSnapshot())
+            _lastCompletedSale.value = sale
+            val depletedNotice = if (cartNotes.isNotEmpty()) {
+              " • ${cartNotes.take(2).joinToString("; ")}" +
+                if (cartNotes.size > 2) " (+${cartNotes.size - 2})" else ""
+            } else if (depletedNames.isNotEmpty()) {
+              " • Agotado: ${depletedNames.take(3).joinToString(", ")}" +
+                if (depletedNames.size > 3) " (+${depletedNames.size - 3})" else ""
+            } else {
+              ""
+            }
+            notify("Venta ${sale.sale.receiptNumber} confirmada$depletedNotice")
+            onDone()
+          }.onFailure {
+            notify(it.message ?: "Error al confirmar la venta")
           }
-          notify("Venta ${sale.sale.receiptNumber} confirmada$depletedNotice")
-          onDone()
-        }.onFailure {
-          notify(it.message ?: "Error al confirmar la venta")
         }
       } finally {
         _isBusy.value = false
@@ -1541,19 +2039,35 @@ class NexoViewModel(
     viewModelScope.launch {
       _isBusy.value = true
       try {
-        repository.recordExpense(
-          category = category,
-          concept = concept,
-          amountCents = amountCents,
-          expenseDate = expenseDate,
-          paymentMethod = paymentMethod,
-          notes = notes,
-          performedBy = user,
-        ).onSuccess {
-          notify("Gasto registrado")
-          onDone()
-        }.onFailure {
-          notify(it.message ?: "Error al registrar gasto")
+        if (appState.value.isServerMode && syncManager != null) {
+          if (!requirePermission("expenses.create", "Registrar gastos")) return@launch
+          syncManager.postExpense(
+            category = category.label,
+            concept = concept,
+            amountCents = amountCents,
+            paymentMethod = paymentMethod,
+            notes = notes,
+          ).onSuccess { queuedOffline ->
+            notify(if (queuedOffline) "Gasto guardado sin conexión (pendiente)" else "Gasto registrado en servidor")
+            onDone()
+          }.onFailure {
+            notify(it.message ?: "Error al registrar gasto")
+          }
+        } else {
+          repository.recordExpense(
+            category = category,
+            concept = concept,
+            amountCents = amountCents,
+            expenseDate = expenseDate,
+            paymentMethod = paymentMethod,
+            notes = notes,
+            performedBy = user,
+          ).onSuccess {
+            notify("Gasto registrado")
+            onDone()
+          }.onFailure {
+            notify(it.message ?: "Error al registrar gasto")
+          }
         }
       } finally {
         _isBusy.value = false
@@ -1645,14 +2159,28 @@ class NexoViewModel(
   }
 
   fun openShift(openingCashCents: Long, notes: String, onDone: () -> Unit) {
+    val defaultRegId = appState.value.cashRegisters.firstOrNull { it.isActive }?.id ?: 1L
+    openServerShift(defaultRegId, openingCashCents, notes, onDone)
+  }
+
+  fun openServerShift(registerId: Long, openingCashCents: Long, notes: String, onDone: () -> Unit) {
     if (_isBusy.value) return
     val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
     viewModelScope.launch {
       _isBusy.value = true
       try {
-        repository.openShift(openingCashCents, notes, user)
-          .onSuccess { notify("Turno abierto correctamente"); onDone() }
-          .onFailure { notify(it.message ?: "No se pudo abrir el turno") }
+        if (appState.value.isServerMode && syncManager != null) {
+          syncManager.openShift(registerId, openingCashCents, notes)
+            .onSuccess {
+              notify("Turno #${it.shiftId} abierto en caja #$registerId")
+              onDone()
+            }
+            .onFailure { notify(it.message ?: "No se pudo abrir el turno") }
+        } else {
+          repository.openShift(openingCashCents, notes, user)
+            .onSuccess { notify("Turno abierto correctamente"); onDone() }
+            .onFailure { notify(it.message ?: "No se pudo abrir el turno") }
+        }
       } finally {
         _isBusy.value = false
       }
@@ -1669,28 +2197,129 @@ class NexoViewModel(
     stockAdjustments: List<ShiftStockAdjustment> = emptyList(),
     onDone: () -> Unit,
   ) {
-    if (!requireAdminAccess("Cerrar turno")) return
+    if (!appState.value.canCloseSelfShift) {
+      notify("No tienes permiso para cerrar el turno.")
+      return
+    }
     if (_isBusy.value) return
     val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
     viewModelScope.launch {
       _isBusy.value = true
       try {
-        repository.closeShift(
-          shiftId = shiftId,
-          countedCashCents = countedCashCents,
-          breakdownJson = breakdownJson,
-          notes = notes,
-          username = user,
-          stockDifferenceCents = stockDifferenceCents,
-          reportedTransferCents = reportedTransferCents,
-          stockAdjustments = stockAdjustments,
-        )
+        if (appState.value.isServerMode && syncManager != null) {
+          val physicalInv = appState.value.myAssignedStockByProductId.toMutableMap()
+          stockAdjustments.forEach { adj -> physicalInv[adj.productId] = adj.realStock }
+          val denomMap = runCatching {
+            val arr = org.json.JSONArray(breakdownJson)
+            buildMap {
+              for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val label = obj.optString("label").ifBlank { obj.optLong("valueCents").toString() }
+                val count = obj.optInt("qty", obj.optInt("count", 0))
+                if (count > 0) put(label, count)
+              }
+            }
+          }.getOrDefault(emptyMap())
+
+          syncManager.closeShift(
+            shiftId = shiftId,
+            countedCashCents = countedCashCents,
+            physicalInventory = physicalInv,
+            notes = notes,
+            denominationBreakdownJson = breakdownJson,
+            denominationBreakdownMap = denomMap,
+          ).onSuccess { resp ->
+            reconcileSaleCartsWithStock(syncManager.myAssignedStock.value)
+            notify("Turno #${resp.shiftId} cerrado y entrega de efectivo registrada")
+            onDone()
+          }.onFailure {
+            notify(it.message ?: "No se pudo cerrar el turno en servidor")
+          }
+        } else {
+          repository.closeShift(
+            shiftId = shiftId,
+            countedCashCents = countedCashCents,
+            breakdownJson = breakdownJson,
+            notes = notes,
+            username = user,
+            stockDifferenceCents = stockDifferenceCents,
+            reportedTransferCents = reportedTransferCents,
+            stockAdjustments = stockAdjustments,
+          )
+            .onSuccess {
+              reconcileSaleCartsWithStock(repository.getStockSnapshot())
+              notify("Turno cerrado y cuadre guardado")
+              onDone()
+            }
+            .onFailure { notify(it.message ?: "No se pudo cerrar el turno") }
+        }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun postGlobalClose(
+    countedByRegister: Map<Long, Long>,
+    treasuryCountedCents: Long,
+    notes: String,
+    onDone: () -> Unit = {},
+  ) {
+    val manager = syncManager ?: return
+    if (!requirePermission("cash.close", "Cierre global de cajas")) return
+    if (_isBusy.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        manager.postGlobalClose(countedByRegister, treasuryCountedCents, notes)
           .onSuccess {
-            reconcileSaleCartsWithStock(repository.getStockSnapshot())
-            notify("Turno cerrado y cuadre guardado")
+            notify("Cierre global #${it.closingId} completado • Cajas reiniciadas a 0")
             onDone()
           }
-          .onFailure { notify(it.message ?: "No se pudo cerrar el turno") }
+          .onFailure { notify(it.message ?: "Error al ejecutar el cierre global") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun createCashRegister(
+    name: String,
+    location: String,
+    openingFloatCents: Long,
+    onDone: () -> Unit = {},
+  ) {
+    val manager = syncManager ?: return
+    if (!requirePermission("cash.close", "Crear caja registradora")) return
+    if (_isBusy.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        manager.createCashRegister(name, location, openingFloatCents)
+          .onSuccess {
+            notify("Caja '$name' creada en servidor")
+            onDone()
+          }
+          .onFailure { notify(it.message ?: "No se pudo crear la caja") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun authorizeUserOnRegister(registerId: Long, userId: Long, onDone: () -> Unit = {}) {
+    val manager = syncManager ?: return
+    if (!requirePermission("cash.close", "Autorizar cajero en caja")) return
+    if (_isBusy.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        manager.authorizeUserOnRegister(registerId, userId)
+          .onSuccess {
+            notify("Usuario autorizado en la caja #$registerId")
+            onDone()
+          }
+          .onFailure { notify(it.message ?: "No se pudo autorizar en la caja") }
       } finally {
         _isBusy.value = false
       }
@@ -1772,18 +2401,27 @@ class NexoViewModel(
   }
 
   fun changePassword(currentPassword: String, newPassword: String, onDone: () -> Unit) {
-    if (!requireAdminAccess("Cambiar contraseña del administrador")) return
+    if (!appState.value.isServerMode && !requireAdminAccess("Cambiar contraseña del administrador")) return
     if (_isBusy.value) return
     val caller = currentAuthUsername()
     viewModelScope.launch {
       _isBusy.value = true
       try {
-        repository.changeAdminPassword(currentPassword, newPassword, callerUsername = caller)
-          .onSuccess {
-            notify("Contraseña actualizada correctamente")
-            onDone()
-          }
-          .onFailure { notify(it.message ?: "No se pudo cambiar la contraseña") }
+        if (appState.value.isServerMode && syncManager != null) {
+          syncManager.changeOwnPassword(currentPassword, newPassword)
+            .onSuccess {
+              notify("Contraseña actualizada en servidor")
+              onDone()
+            }
+            .onFailure { notify(it.message ?: "No se pudo cambiar la contraseña") }
+        } else {
+          repository.changeAdminPassword(currentPassword, newPassword, callerUsername = caller)
+            .onSuccess {
+              notify("Contraseña actualizada correctamente")
+              onDone()
+            }
+            .onFailure { notify(it.message ?: "No se pudo cambiar la contraseña") }
+        }
       } finally {
         _isBusy.value = false
       }
@@ -2682,6 +3320,7 @@ class NexoViewModel(
           imageStore = container.imageStore,
           licenseVault = container.licenseVault,
           appUpdateManager = container.appUpdateManager,
+          syncManager = container.syncManager,
         ) as T
       }
     }

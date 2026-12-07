@@ -245,7 +245,9 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
       }
     }
 
-    AuthGateState.NeedsSetup, is AuthGateState.NeedsLogin -> {
+    AuthGateState.NeedsServerPairing,
+    AuthGateState.NeedsSetup,
+    is AuthGateState.NeedsLogin -> {
       Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -256,13 +258,20 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
             isBusy = isBusy,
             onSetupBusiness = viewModel::setupBusiness,
             onLogin = viewModel::login,
+            isScanningLan = state.isScanningLan,
+            discoveredServers = state.discoveredServers,
+            onScanLanServers = viewModel::scanLanServers,
+            onPairWithServer = viewModel::pairWithServer,
+            onUseLocalStandaloneMode = viewModel::useLocalStandaloneMode,
+            onDisconnectServer = viewModel::disconnectServer,
+            onSwitchToServerMode = viewModel::switchToServerMode,
           )
         }
       }
     }
 
     is AuthGateState.Authenticated -> {
-      val expiredLicense = state.licenseStatus as? LicenseStatus.Expired
+      val expiredLicense = if (state.isServerMode) null else state.licenseStatus as? LicenseStatus.Expired
       if (expiredLicense != null && !readOnlyBypassExpiredGate) {
         Scaffold(
           snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -328,21 +337,67 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
         var auditsInitialTab by remember { mutableIntStateOf(0) }
         var externalNewProductCode by remember { mutableStateOf<String?>(null) }
 
-        val visibleNavItems = remember(auth.isSeller) {
-          if (auth.isSeller) {
-            listOf(
-              NavItem(NexoRoutes.DASHBOARD, "Inicio", Icons.Filled.Home, Icons.Outlined.Home, "nav_dashboard"),
-              NavItem(NexoRoutes.SALES, "Ventas", Icons.Filled.PointOfSale, Icons.Outlined.PointOfSale, "nav_sales"),
-              NavItem(NexoRoutes.FINANCE, "Gastos", Icons.Filled.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet, "nav_finance"),
-            )
+        val visibleNavItems = remember(
+          state.isServerMode,
+          auth.isSeller,
+          auth.permissions,
+          state.canSell,
+          state.canViewInventoryTab,
+          state.canViewFinanceTab,
+          state.canReadAllReports,
+        ) {
+          if (!state.isServerMode) {
+            if (auth.isSeller) {
+              listOf(
+                NavItem(NexoRoutes.DASHBOARD, "Inicio", Icons.Filled.Home, Icons.Outlined.Home, "nav_dashboard"),
+                NavItem(NexoRoutes.SALES, "Ventas", Icons.Filled.PointOfSale, Icons.Outlined.PointOfSale, "nav_sales"),
+                NavItem(NexoRoutes.FINANCE, "Gastos", Icons.Filled.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet, "nav_finance"),
+              )
+            } else {
+              NAV_ITEMS
+            }
           } else {
-            NAV_ITEMS
+            buildList {
+              add(NavItem(NexoRoutes.DASHBOARD, "Inicio", Icons.Filled.Home, Icons.Outlined.Home, "nav_dashboard"))
+              if (state.canSell) {
+                add(NavItem(NexoRoutes.SALES, "Ventas", Icons.Filled.PointOfSale, Icons.Outlined.PointOfSale, "nav_sales"))
+              }
+              if (state.canViewInventoryTab) {
+                add(NavItem(NexoRoutes.INVENTORY, "Inventario", Icons.Filled.Inventory2, Icons.Outlined.Inventory2, "nav_inventory"))
+              }
+              if (state.canViewFinanceTab) {
+                val label = if (state.canWriteWarehouse && !state.canCreateExpense) "Entradas" else "Finanzas"
+                add(NavItem(NexoRoutes.FINANCE, label, Icons.Filled.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet, "nav_finance"))
+              }
+              if (state.canReadAllReports) {
+                add(NavItem(NexoRoutes.REPORTS, "Informes", Icons.Filled.Assessment, Icons.Outlined.Assessment, "nav_reports"))
+              }
+              add(NavItem(NexoRoutes.MANAGEMENT, "Gestión", Icons.Filled.Settings, Icons.Outlined.Settings, "nav_management"))
+            }
           }
         }
 
-        LaunchedEffect(auth.isSeller, currentDestination?.route) {
+        val allowedRoutes = remember(
+          state.isServerMode,
+          visibleNavItems,
+          state.canCloseSelfShift,
+          state.canReadAllReports,
+          auth.isAdmin,
+        ) {
+          val set = visibleNavItems.map { it.route }.toMutableSet()
+          if (state.isServerMode) {
+            if (state.canCloseSelfShift) set.add(NexoRoutes.SHIFT_CLOSE)
+            if (state.canReadAllReports || auth.isAdmin) set.add(NexoRoutes.AUDITS)
+          } else if (!auth.isSeller) {
+            set.add(NexoRoutes.SHIFT_CLOSE)
+            set.add(NexoRoutes.AUDITS)
+          }
+          set.toSet()
+        }
+
+        LaunchedEffect(allowedRoutes, currentDestination?.route) {
           val route = currentDestination?.route
-          if (auth.isSeller && route != null && route !in setOf(NexoRoutes.DASHBOARD, NexoRoutes.SALES, NexoRoutes.FINANCE)) {
+          if (route != null && route !in allowedRoutes) {
             navController.navigate(NexoRoutes.DASHBOARD) {
               popUpTo(navController.graph.findStartDestination().id) { inclusive = false }
               launchSingleTop = true
@@ -471,6 +526,15 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onEnableSystemNotifications = viewModel::setSystemNotificationsEnabled,
                     onNavigateToSales = { navigateSingleTop(NexoRoutes.SALES) },
                     onNavigateToExpenses = { navigateSingleTop(NexoRoutes.FINANCE) },
+                    onNavigateToInventory = {
+                      inventoryFilterMode = InventoryFilterMode.ALL
+                      navigateSingleTop(NexoRoutes.INVENTORY)
+                    },
+                    onSyncNow = viewModel::syncNow,
+                    onOpenServerShift = viewModel::openServerShift,
+                    onPostGlobalClose = viewModel::postGlobalClose,
+                    onCreateCashRegister = viewModel::createCashRegister,
+                    onAuthorizeUserOnRegister = viewModel::authorizeUserOnRegister,
                     onLogout = {
                       readOnlyBypassExpiredGate = false
                       viewModel.logout()
@@ -517,7 +581,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                 }
 
                 composable(NexoRoutes.INVENTORY) {
-                  if (!auth.isSeller) {
+                  if (NexoRoutes.INVENTORY in allowedRoutes) {
                   InventoryScreen(
                     state = state,
                     isBusy = isBusy,
@@ -546,6 +610,8 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onShareAvailableInventoryPdf = viewModel::shareAvailableInventoryPdf,
                     onPrintAvailableInventoryPdf = viewModel::printAvailableInventoryPdf,
                     onSetProductActive = viewModel::setProductActive,
+                    onPostWarehouseReceipt = viewModel::postWarehouseReceipt,
+                    onPostInventoryAssignment = viewModel::postInventoryAssignment,
                     onMessage = viewModel::notifyMessage,
                   )
                   }
@@ -600,7 +666,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                 }
 
                 composable(NexoRoutes.REPORTS) {
-                  if (!auth.isSeller) {
+                  if (NexoRoutes.REPORTS in allowedRoutes) {
                     ReportsScreen(
                       state = state,
                       isBusy = isBusy,
@@ -613,7 +679,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                 }
 
                 composable(NexoRoutes.MANAGEMENT) {
-                  if (!auth.isSeller) {
+                  if (NexoRoutes.MANAGEMENT in allowedRoutes) {
                     ManagementScreen(
                       state = state,
                       isBusy = isBusy,
@@ -639,7 +705,14 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                       onSaveSettings = viewModel::updateBusinessSettings,
                       onChangePassword = viewModel::changePassword,
                       onVerifyAdminPassword = viewModel::verifyAdminPassword,
-                      onCreateSeller = viewModel::createSellerUser,
+                      onCreateSeller = { displayName, username, password, onDone ->
+                        viewModel.createSellerUser(displayName, username, password, onDone = onDone)
+                      },
+                      onCreateServerUser = viewModel::createSellerUser,
+                      onUpdateServerUserRole = viewModel::updateServerUserRole,
+                      onUpdateRolePermissions = viewModel::updateRolePermissions,
+                      onSyncNow = viewModel::syncNow,
+                      onDisconnectServer = viewModel::disconnectServer,
                       onSetUserActive = viewModel::setUserActive,
                       onResetUserPassword = viewModel::resetUserPassword,
                       onLogout = {
@@ -651,7 +724,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                 }
 
                 composable(NexoRoutes.AUDITS) {
-                  if (!auth.isSeller) {
+                  if (NexoRoutes.AUDITS in allowedRoutes) {
                     AuditsScreen(
                       state = state,
                       isBusy = isBusy,
@@ -670,7 +743,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                   }
                 }
                 composable(NexoRoutes.SHIFT_CLOSE) {
-                  if (!auth.isSeller) {
+                  if (NexoRoutes.SHIFT_CLOSE in allowedRoutes) {
                     ShiftCloseScreen(
                       state = state,
                       isBusy = isBusy,

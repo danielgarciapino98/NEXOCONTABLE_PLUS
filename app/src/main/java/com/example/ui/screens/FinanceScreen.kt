@@ -106,7 +106,6 @@ import com.example.data.local.ProductEntity
 import com.example.data.local.PurchaseEntity
 import com.example.data.local.PurchaseWithItems
 import com.example.data.local.WorkShiftEntity
-import com.example.data.repository.NexoRepository
 import com.example.ui.AuthGateState
 import com.example.ui.NexoAppState
 import com.example.ui.PurchaseCartEntry
@@ -194,7 +193,7 @@ fun FinanceScreen(
   onOpenAudits: (initialTab: Int) -> Unit = {},
   onMessage: (String) -> Unit = {},
 ) {
-  if (state.isSeller) {
+  if (state.isSeller || (state.isServerMode && !state.canWriteWarehouse && !state.canReadAllReports)) {
     SellerShiftExpensesScreen(
       state = state,
       activeShift = activeShift,
@@ -313,7 +312,7 @@ private fun SellerShiftExpensesScreen(
   val nexo = LocalNexoColors.current
   val sym = state.config?.currencySymbol ?: "CUP "
   val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
-  val canWrite = state.licenseStatus.canWrite
+  val canWrite = if (state.isServerMode) state.canCreateExpense else state.licenseStatus.canWrite
   val callerUsername = (state.authState as? AuthGateState.Authenticated)?.username.orEmpty()
   var showNewExpense by remember { mutableStateOf(false) }
   var editingExpense by remember { mutableStateOf<ExpenseEntity?>(null) }
@@ -526,7 +525,8 @@ private fun UnifiedFinanceScreen(
   val nexo = LocalNexoColors.current
   val sym = state.config?.currencySymbol ?: "CUP "
   val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
-  val canWrite = state.licenseStatus.canWrite
+  val canWrite = if (state.isServerMode) state.canCreateExpense else state.licenseStatus.canWrite
+  val canWritePurchase = if (state.isServerMode) state.canWriteWarehouse else canWrite
   val callerUsername = (state.authState as? AuthGateState.Authenticated)?.username.orEmpty()
   var showNewPurchase by remember { mutableStateOf(false) }
   var showPurchaseHistory by remember { mutableStateOf(false) }
@@ -576,78 +576,83 @@ private fun UnifiedFinanceScreen(
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    item {
-      Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = nexo.navy)) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-          Text("Resumen de caja", style = MaterialTheme.typography.titleMedium, color = Color.White)
-          Text("Efectivo: ${Formatters.formatMoney(state.cashSummary.physicalCashBalanceCents, sym)}", style = MaterialTheme.typography.bodySmall, color = Color.White)
-          Text("Bancos/Transfermóvil: ${Formatters.formatMoney(state.cashSummary.bankTransferBalanceCents, sym)}", style = MaterialTheme.typography.bodySmall, color = Color(0xFFCBD5E1))
-          Text("Total disponible: ${Formatters.formatMoney(state.cashSummary.availableBalanceCents, sym)}", style = MaterialTheme.typography.bodySmall, color = Color(0xFFCBD5E1))
+    if (!state.isServerMode || state.canReadAllReports) {
+      item {
+        Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = nexo.navy)) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Resumen de caja", style = MaterialTheme.typography.titleMedium, color = Color.White)
+            Text("Efectivo: ${Formatters.formatMoney(state.cashSummary.physicalCashBalanceCents, sym)}", style = MaterialTheme.typography.bodySmall, color = Color.White)
+            Text("Bancos/Transfermóvil: ${Formatters.formatMoney(state.cashSummary.bankTransferBalanceCents, sym)}", style = MaterialTheme.typography.bodySmall, color = Color(0xFFCBD5E1))
+            Text("Total disponible: ${Formatters.formatMoney(state.cashSummary.availableBalanceCents, sym)}", style = MaterialTheme.typography.bodySmall, color = Color(0xFFCBD5E1))
+          }
         }
       }
     }
 
-    item {
-      Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, nexo.cardBorder)) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          Text("Entrada de mercancías", style = MaterialTheme.typography.titleMedium)
-          Text(
-            text = if (state.purchases.isEmpty()) {
-              "Sin entradas registradas."
-            } else {
-              val latest = state.purchases.first()
-              "${state.purchases.size} entradas registradas • Última: ${latest.purchase.invoiceNumber} (${Formatters.formatMoney(latest.purchase.totalCents, sym)})"
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            if (canWrite) {
-              Button(
-                onClick = { showNewPurchase = true },
+    if (!state.isServerMode || state.canWriteWarehouse) {
+      item {
+        Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, nexo.cardBorder)) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Entrada de mercancías", style = MaterialTheme.typography.titleMedium)
+            Text(
+              text = if (state.purchases.isEmpty()) {
+                "Sin entradas registradas."
+              } else {
+                val latest = state.purchases.first()
+                "${state.purchases.size} entradas registradas • Última: ${latest.purchase.invoiceNumber} (${Formatters.formatMoney(latest.purchase.totalCents, sym)})"
+              },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              if (canWritePurchase) {
+                Button(
+                  onClick = { showNewPurchase = true },
+                  enabled = !isBusy,
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                  modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("finance_new_purchase_button"),
+                ) {
+                  Text("Nueva entrada", maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
+                }
+              }
+              OutlinedButton(
+                onClick = { showPurchaseHistory = true },
                 enabled = !isBusy,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("finance_new_purchase_button"),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("finance_purchase_history_button"),
               ) {
-                Text("Nueva entrada", maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
+                Icon(Icons.Outlined.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Historial (${state.purchases.size})", maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
               }
-            }
-            OutlinedButton(
-              onClick = { showPurchaseHistory = true },
-              enabled = !isBusy,
-              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("finance_purchase_history_button"),
-            ) {
-              Icon(Icons.Outlined.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
-              Spacer(Modifier.width(4.dp))
-              Text("Historial (${state.purchases.size})", maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
             }
           }
         }
       }
     }
 
-    item {
-      Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, nexo.cardBorder)) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text("Gastos", style = MaterialTheme.typography.titleMedium)
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            if (canWrite) {
-              Button(
-                onClick = { showNewExpense = true },
-                enabled = !isBusy,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-              ) {
-                Text("Registrar gasto", maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
+    if (!state.isServerMode || state.canCreateExpense || state.canReadAllReports) {
+      item {
+        Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, nexo.cardBorder)) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Gastos", style = MaterialTheme.typography.titleMedium)
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              if (canWrite) {
+                Button(
+                  onClick = { showNewExpense = true },
+                  enabled = !isBusy,
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                  modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) {
+                  Text("Registrar gasto", maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
+                }
               }
-            }
             OutlinedButton(
               onClick = { showExpenseHistory = true },
               enabled = !isBusy,
@@ -694,15 +699,18 @@ private fun UnifiedFinanceScreen(
         }
       }
     }
+    }
 
-    item {
-      Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, nexo.cardBorder)) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text("Cuentas bancarias y QR", style = MaterialTheme.typography.titleMedium)
-          OutlinedButton(
-            onClick = { onOpenAudits(2) },
-            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("finance_open_audits_button"),
-          ) { Text("Cuentas bancarias y QR", maxLines = 1) }
+    if (!state.isServerMode || state.canReadAllReports) {
+      item {
+        Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, nexo.cardBorder)) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Cuentas bancarias y QR", style = MaterialTheme.typography.titleMedium)
+            OutlinedButton(
+              onClick = { onOpenAudits(2) },
+              modifier = Modifier.fillMaxWidth().height(48.dp).testTag("finance_open_audits_button"),
+            ) { Text("Cuentas bancarias y QR", maxLines = 1) }
+          }
         }
       }
     }
@@ -1163,7 +1171,7 @@ private fun NewPurchaseDialog(
                 fontWeight = FontWeight.Bold,
               )
               Text(
-                text = "${products.size}/${NexoRepository.MAX_ACTIVE_PRODUCTS} productos en catálogo",
+                text = "${products.size} productos en catálogo",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color(0xFFCBD5E1),
               )
@@ -1250,13 +1258,6 @@ private fun NewPurchaseDialog(
                 Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Nuevo producto", maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
-              }
-              if (products.size >= NexoRepository.MAX_ACTIVE_PRODUCTS) {
-                Text(
-                  text = "Límite de ${NexoRepository.MAX_ACTIVE_PRODUCTS} productos activos alcanzado. Archiva productos en Inventario o contacta soporte para versión Plus.",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = nexo.warning,
-                )
               }
 
               OutlinedTextField(

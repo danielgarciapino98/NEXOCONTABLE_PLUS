@@ -170,7 +170,7 @@ class AppUpdateTest {
     val expandedHtml = """
       <ul>
         <li>
-          <a href="/danielgarciapino98/Nexocontable_descargas/releases/download/v5/app-debug.apk">app-debug.apk</a>
+          <a href="/${AppUpdateManager.GITHUB_OWNER}/${AppUpdateManager.GITHUB_REPO}/releases/download/v5/app-debug.apk">app-debug.apk</a>
           <span>sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb</span>
         </li>
       </ul>
@@ -180,12 +180,12 @@ class AppUpdateTest {
       tagName = "v5",
       releaseHtml = releaseHtml,
       expandedAssetsHtml = expandedHtml,
-      releaseUrl = "https://github.com/danielgarciapino98/Nexocontable_descargas/releases/tag/v5",
+      releaseUrl = "https://github.com/${AppUpdateManager.GITHUB_OWNER}/${AppUpdateManager.GITHUB_REPO}/releases/tag/v5",
     )
     assertNotNull(parsed)
     assertEquals(5, parsed!!.versionCode)
     assertEquals(
-      "https://github.com/danielgarciapino98/Nexocontable_descargas/releases/download/v5/app-debug.apk",
+      "https://github.com/${AppUpdateManager.GITHUB_OWNER}/${AppUpdateManager.GITHUB_REPO}/releases/download/v5/app-debug.apk",
       parsed.apkUrl,
     )
     assertEquals("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", parsed.expectedSha256)

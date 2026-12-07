@@ -140,9 +140,10 @@ fun SalesScreen(
 ) {
   val nexo = LocalNexoColors.current
   val isSeller = state.isSeller
+  val hideCosts = isSeller || (state.isServerMode && !state.canReadAllReports)
   val sym = state.config?.currencySymbol ?: "CUP "
   val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
-  val canWrite = state.licenseStatus.canWrite
+  val canWrite = if (state.isServerMode) state.canSell else state.licenseStatus.canWrite
   val context = LocalContext.current
   val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestPermission(),
@@ -160,6 +161,12 @@ fun SalesScreen(
   var showPartialCutDialog by remember { mutableStateOf(false) }
   var showOutOfStockDialog by remember { mutableStateOf(false) }
   var returnDialogTarget by remember { mutableStateOf<SaleWithItems?>(null) }
+
+  fun availStockFor(p: ProductEntity): Double = if (state.isServerMode) {
+    state.myAssignedStockByProductId[p.id] ?: 0.0
+  } else {
+    p.stock
+  }
 
   val (shiftCashAvailableCents, shiftTransferAvailableCents) = remember(activeShift, state.cashMovements) {
     if (activeShift == null) {
@@ -180,14 +187,14 @@ fun SalesScreen(
     }
   }
 
-  val outOfStockProducts = remember(state.products) {
-    state.products.filter { it.stock <= 0.0 }.sortedBy { it.name.lowercase() }
+  val outOfStockProducts = remember(state.products, state.isServerMode, state.myAssignedStockByProductId) {
+    state.products.filter { availStockFor(it) <= 0.0 }.sortedBy { it.name.lowercase() }
   }
 
-  val filteredProducts = remember(state.products, productSearch) {
+  val filteredProducts = remember(state.products, productSearch, state.isServerMode, state.myAssignedStockByProductId) {
     val q = productSearch.trim().lowercase()
     state.products.filter { p ->
-      p.stock > 0.0 && (q.isEmpty() || p.name.lowercase().contains(q) || p.code.lowercase().contains(q))
+      availStockFor(p) > 0.0 && (q.isEmpty() || p.name.lowercase().contains(q) || p.code.lowercase().contains(q))
     }.distinctBy { it.id }.sortedBy { it.name.lowercase() }
   }
 
@@ -312,6 +319,24 @@ fun SalesScreen(
             )
           }
 
+          if (state.isServerMode && activeShift == null) {
+            item {
+              Card(
+                shape = MaterialTheme.shapes.small,
+                colors = CardDefaults.cardColors(containerColor = nexo.warningContainer),
+                border = BorderStroke(1.dp, nexo.warning.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth().testTag("sales_no_shift_warning"),
+              ) {
+                Text(
+                  text = "Abre un turno en Inicio antes de cobrar ventas en el servidor.",
+                  style = MaterialTheme.typography.bodySmall,
+                  fontWeight = FontWeight.Medium,
+                  modifier = Modifier.padding(12.dp),
+                )
+              }
+            }
+          }
+
           if (activeShift != null && state.config != null) {
             item {
               Row(
@@ -372,12 +397,17 @@ fun SalesScreen(
               EmptyStateCard(
                 icon = Icons.Outlined.ShoppingCart,
                 title = "Sin productos con existencias",
-                description = "Los productos agotados se muestran en Inventario hasta que repongas stock.",
+                description = if (state.isServerMode) {
+                  "No tienes mercancía asignada con existencias disponibles. Solicita al almacén que te asigne productos."
+                } else {
+                  "Los productos agotados se muestran en Inventario hasta que repongas stock."
+                },
               )
             }
           } else {
             items(filteredProducts, key = { it.id }) { product ->
-              val hasStock = product.stock > 0.0
+              val prodStock = availStockFor(product)
+              val hasStock = prodStock > 0.0
               val inActiveCartQty = cart.firstOrNull { it.product.id == product.id }?.quantity ?: 0.0
               Card(
                 shape = MaterialTheme.shapes.small,
@@ -415,7 +445,7 @@ fun SalesScreen(
                       overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                      text = "Precio: ${Formatters.formatMoney(product.salePriceCents, sym)} • Stock: ${Formatters.formatQuantity(product.stock)}" +
+                      text = "Precio: ${Formatters.formatMoney(product.salePriceCents, sym)} • Stock: ${Formatters.formatQuantity(prodStock)}" +
                         if (inActiveCartQty > 0.0) " • En carrito: ${Formatters.formatQuantity(inActiveCartQty)}" else "",
                       style = MaterialTheme.typography.bodySmall,
                       color = if (hasStock) MaterialTheme.colorScheme.onSurfaceVariant else nexo.loss,
@@ -484,7 +514,7 @@ fun SalesScreen(
               }
               Button(
                 onClick = { showCheckoutDialog = true },
-                enabled = canWrite && !isBusy,
+                enabled = canWrite && !isBusy && (!state.isServerMode || activeShift != null),
                 modifier = Modifier.height(48.dp).testTag("pos_checkout_button"),
               ) {
                 Icon(Icons.Outlined.PointOfSale, contentDescription = null)
@@ -578,7 +608,7 @@ fun SalesScreen(
                     }
                   }
                 }
-                if (!isSeller) {
+                if (!hideCosts) {
                   Text(
                     text = "Costo: ${Formatters.formatMoney(s.netCostCents, saleSym)}  •  Ganancia bruta: ${Formatters.formatMoney(s.netGrossProfitCents, saleSym)}",
                     style = MaterialTheme.typography.labelSmall,
@@ -778,7 +808,7 @@ fun SalesScreen(
               style = MaterialTheme.typography.titleMedium,
               fontWeight = FontWeight.Bold,
             )
-            if (!isSeller) {
+            if (!hideCosts) {
               Text(
                 text = "Ganancia bruta est.: ${Formatters.formatMoney(estGross, sym)}",
                 style = MaterialTheme.typography.bodySmall,
@@ -791,7 +821,7 @@ fun SalesScreen(
               showCartSheet = false
               showCheckoutDialog = true
             },
-            enabled = canWrite && !isBusy,
+            enabled = canWrite && !isBusy && (!state.isServerMode || activeShift != null),
             modifier = Modifier.height(48.dp),
           ) {
             Icon(Icons.Outlined.PointOfSale, contentDescription = null)
@@ -819,9 +849,9 @@ fun SalesScreen(
       onSharePdf = { onShareReceiptPdf(sale) },
       onPrintPdf = { onPrintReceiptPdf(context, sale) },
       onPrintTicket = { showTicketPreview = true },
-      canRecordReturn = canWrite,
+      canRecordReturn = !state.isServerMode && canWrite,
       onRequestReturn = { returnDialogTarget = sale },
-      hideProfit = isSeller,
+      hideProfit = hideCosts,
       attendedByLabel = attendedByLabel,
     )
   }
@@ -904,6 +934,7 @@ fun SalesScreen(
   }
 
   editingQtyEntry?.let { entry ->
+    val entryMaxStock = availStockFor(entry.product)
     var qtyText by remember(entry) { mutableStateOf(Formatters.formatQuantity(entry.quantity)) }
     var qtyError by remember { mutableStateOf<String?>(null) }
     AlertDialog(
@@ -912,7 +943,7 @@ fun SalesScreen(
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text(
-            text = "Disponible en inventario: ${Formatters.formatQuantity(entry.product.stock)}",
+            text = "Disponible en inventario: ${Formatters.formatQuantity(entryMaxStock)}",
             style = MaterialTheme.typography.bodySmall,
           )
           OutlinedTextField(
@@ -933,7 +964,7 @@ fun SalesScreen(
           val parsed = Formatters.parseQuantity(qtyText)
           when {
             parsed == null || parsed <= 0.0 -> qtyError = "Ingresa una cantidad mayor a cero."
-            parsed > entry.product.stock -> qtyError = "Supera el stock disponible."
+            parsed > entryMaxStock -> qtyError = "Supera el stock disponible."
             else -> {
               onUpdateCartQty(entry.product.id, parsed)
               editingQtyEntry = null

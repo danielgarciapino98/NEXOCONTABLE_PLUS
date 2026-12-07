@@ -171,8 +171,17 @@ fun ShiftCloseScreen(
   val listState = rememberLazyListState()
   val scope = rememberCoroutineScope()
 
-  val sortedProducts = remember(state.products) {
-    state.products.sortedBy { it.name.lowercase() }
+  fun shiftSystemStock(p: ProductEntity): Double =
+    if (state.isServerMode) state.myAssignedStockByProductId[p.id] ?: 0.0 else p.stock
+
+  val sortedProducts = remember(state.products, state.isServerMode, state.myAssignedStockByProductId) {
+    val base = if (state.isServerMode) {
+      state.products.filter { (state.myAssignedStockByProductId[it.id] ?: 0.0) > 0.0 || it.isActive }
+        .sortedByDescending { state.myAssignedStockByProductId[it.id] ?: 0.0 }
+    } else {
+      state.products
+    }
+    base.sortedWith(compareByDescending<ProductEntity> { if (state.isServerMode) (state.myAssignedStockByProductId[it.id] ?: 0.0) > 0.0 else false }.thenBy { it.name.lowercase() })
   }
 
   val downloadLauncher = rememberLauncherForActivityResult(
@@ -392,7 +401,7 @@ fun ShiftCloseScreen(
                     Text("Compartir", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                   }
                 }
-                if (index == 0 && state.licenseStatus.canWrite) {
+                if (!state.isServerMode && index == 0 && state.licenseStatus.canWrite) {
                   OutlinedButton(
                     onClick = { pendingReopenShiftId = past.id },
                     enabled = !isBusy,
@@ -479,12 +488,13 @@ fun ShiftCloseScreen(
     cashCents
   }
 
-  val stockDiffs by remember(productMap) {
+  val stockDiffs by remember(productMap, state.isServerMode, state.myAssignedStockByProductId) {
     derivedStateOf {
       physicalCounts.entries.mapNotNull { (productId, typed) ->
         val p = productMap[productId] ?: return@mapNotNull null
         val real = Formatters.parseQuantity(typed) ?: return@mapNotNull null
-        val delta = real - p.stock
+        val systemStock = shiftSystemStock(p)
+        val delta = real - systemStock
         if (abs(delta) < 0.0001) null else Triple(p, real, delta)
       }
     }
@@ -964,9 +974,10 @@ fun ShiftCloseScreen(
       }
 
       items(filteredProducts, key = { "shift_p_${it.id}" }) { p ->
-        val finalText = physicalCounts[p.id] ?: Formatters.formatQuantity(p.stock)
-        val real = Formatters.parseQuantity(finalText) ?: p.stock
-        val d = real - p.stock
+        val sysStock = shiftSystemStock(p)
+        val finalText = physicalCounts[p.id] ?: Formatters.formatQuantity(sysStock)
+        val real = Formatters.parseQuantity(finalText) ?: sysStock
+        val d = real - sysStock
         val hasDiff = abs(d) >= 0.0001
 
         Card(
@@ -1002,7 +1013,7 @@ fun ShiftCloseScreen(
                   fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                  text = "Sistema: ${Formatters.formatQuantity(p.stock)} • Dif: ${Formatters.formatQuantity(d)}",
+                  text = "${if (state.isServerMode) "Asignado" else "Sistema"}: ${Formatters.formatQuantity(sysStock)} • Dif: ${Formatters.formatQuantity(d)}",
                   style = MaterialTheme.typography.labelSmall,
                   color = if (d < -0.0001) nexo.loss else if (d > 0.0001) nexo.mediumBlue else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1147,7 +1158,8 @@ fun ShiftCloseScreen(
 
   val scanned = scannedProduct
   if (scanned != null) {
-    val existingTyped = physicalCounts[scanned.id] ?: Formatters.formatQuantity(scanned.stock)
+    val scannedSys = shiftSystemStock(scanned)
+    val existingTyped = physicalCounts[scanned.id] ?: Formatters.formatQuantity(scannedSys)
     var qtyInput by remember(scanned.id) { mutableStateOf(existingTyped) }
     var scanError by remember(scanned.id) { mutableStateOf<String?>(null) }
     AlertDialog(
@@ -1156,7 +1168,7 @@ fun ShiftCloseScreen(
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text("${scanned.code} • ${scanned.name}", style = MaterialTheme.typography.titleSmall)
-          Text("Existencia teórica: ${Formatters.formatQuantity(scanned.stock)}", style = MaterialTheme.typography.bodySmall)
+          Text("Existencia teórica: ${Formatters.formatQuantity(scannedSys)}", style = MaterialTheme.typography.bodySmall)
           OutlinedTextField(
             value = qtyInput,
             onValueChange = { qtyInput = it; scanError = null },
@@ -1248,8 +1260,9 @@ fun ShiftCloseScreen(
   }
 
   selectedCardProduct?.let { prod ->
+    val prodSysStock = shiftSystemStock(prod)
     var mode by remember(prod.id, selectedCardInitialMode) { mutableStateOf(selectedCardInitialMode) }
-    val existingTyped = physicalCounts[prod.id] ?: Formatters.formatQuantity(prod.stock)
+    val existingTyped = physicalCounts[prod.id] ?: Formatters.formatQuantity(prodSysStock)
     var countInput by remember(prod.id) { mutableStateOf(existingTyped) }
     var writeOffQtyInput by remember(prod.id) { mutableStateOf("") }
     var reason by remember(prod.id) { mutableStateOf(WRITE_OFF_REASONS.first().code) }
@@ -1265,7 +1278,7 @@ fun ShiftCloseScreen(
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           Text(
-            text = "${prod.code} • Stock en sistema: ${Formatters.formatQuantity(prod.stock)}",
+            text = "${prod.code} • Stock en sistema: ${Formatters.formatQuantity(prodSysStock)}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -1342,7 +1355,7 @@ fun ShiftCloseScreen(
               val qty = Formatters.parseQuantity(writeOffQtyInput)
               when {
                 qty == null || qty <= 0.0 -> dialogError = "Ingresa una cantidad mayor a cero."
-                qty > prod.stock + 0.0001 -> dialogError = "La baja no puede superar el stock actual (${Formatters.formatQuantity(prod.stock)})."
+                qty > prodSysStock + 0.0001 -> dialogError = "La baja no puede superar el stock actual (${Formatters.formatQuantity(prodSysStock)})."
                 else -> {
                   onRecordWriteOff(shift.id, prod.id, qty, reason, writeOffNote) {
                     physicalCounts.remove(prod.id)
@@ -1365,7 +1378,7 @@ fun ShiftCloseScreen(
   }
 
   if (showAdjustDialog) {
-    var selectedProduct by remember { mutableStateOf(sortedProducts.firstOrNull { it.stock > 0.0 } ?: sortedProducts.firstOrNull()) }
+    var selectedProduct by remember { mutableStateOf(sortedProducts.firstOrNull { shiftSystemStock(it) > 0.0 } ?: sortedProducts.firstOrNull()) }
     var productPickerOpen by remember { mutableStateOf(false) }
     var pickerSearch by remember { mutableStateOf("") }
     var qtyInput by remember { mutableStateOf("") }
@@ -1388,7 +1401,7 @@ fun ShiftCloseScreen(
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
           OutlinedTextField(
-            value = selectedProduct?.let { "${it.name} • ${it.code} (Stock: ${Formatters.formatQuantity(it.stock)})" } ?: "Seleccionar producto",
+            value = selectedProduct?.let { "${it.name} • ${it.code} (Stock: ${Formatters.formatQuantity(shiftSystemStock(it))})" } ?: "Seleccionar producto",
             onValueChange = {},
             readOnly = true,
             label = { Text("Producto") },
@@ -1436,7 +1449,7 @@ fun ShiftCloseScreen(
                   ),
                 ) {
                   Text(
-                    text = "${prod.name} • ${prod.code} (${Formatters.formatQuantity(prod.stock)})",
+                    text = "${prod.name} • ${prod.code} (${Formatters.formatQuantity(shiftSystemStock(prod))})",
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
                   )
@@ -1485,11 +1498,12 @@ fun ShiftCloseScreen(
         TextButton(
           onClick = {
             val p = selectedProduct
+            val pSysStock = p?.let { shiftSystemStock(it) } ?: 0.0
             val qty = Formatters.parseQuantity(qtyInput)
             when {
               p == null -> writeOffError = "Selecciona un producto."
               qty == null || qty <= 0.0 -> writeOffError = "Ingresa una cantidad mayor a cero."
-              qty > p.stock + 0.0001 -> writeOffError = "La baja no puede superar el stock actual (${Formatters.formatQuantity(p.stock)})."
+              qty > pSysStock + 0.0001 -> writeOffError = "La baja no puede superar el stock actual (${Formatters.formatQuantity(pSysStock)})."
               else -> {
                 onRecordWriteOff(shift.id, p.id, qty, reason, note) {
                   physicalCounts.remove(p.id)
