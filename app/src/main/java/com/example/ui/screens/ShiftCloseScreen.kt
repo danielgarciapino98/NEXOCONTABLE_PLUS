@@ -9,6 +9,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,10 +22,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -108,7 +112,7 @@ private val WRITE_OFF_REASONS = listOf(
   WriteOffReasonOption("ERROR_CONTEO", "Error conteo"),
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ShiftCloseScreen(
   state: NexoAppState,
@@ -238,25 +242,33 @@ fun ShiftCloseScreen(
             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
           )
           Text("Elige qué hacer con el comprobante del cierre:")
-          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            maxItemsInEachRow = 3,
+          ) {
             OutlinedButton(
               onClick = { onPrintTicket(id) },
               enabled = !isBusy,
-              contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-            ) { Text("Imprimir", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+              shape = RoundedCornerShape(12.dp),
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+              modifier = Modifier.weight(1f).widthIn(min = 84.dp).heightIn(min = 48.dp),
+            ) { Text("Imprimir", fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center) }
             OutlinedButton(
               onClick = { downloadLauncher.launch("balance_turno_$id.pdf") },
               enabled = !isBusy,
-              contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-            ) { Text("PDF", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+              shape = RoundedCornerShape(12.dp),
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+              modifier = Modifier.weight(1f).widthIn(min = 84.dp).heightIn(min = 48.dp),
+            ) { Text("PDF", fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center) }
             OutlinedButton(
               onClick = { onSharePdf(id) },
               enabled = !isBusy,
-              contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-            ) { Text("Compartir", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+              shape = RoundedCornerShape(12.dp),
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+              modifier = Modifier.weight(1f).widthIn(min = 84.dp).heightIn(min = 48.dp),
+            ) { Text("Compartir", fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center) }
           }
         }
       },
@@ -366,16 +378,22 @@ fun ShiftCloseScreen(
                   color = if (!pastCompensated && pastDiff < 0L) nexo.loss else nexo.profit,
                   fontWeight = FontWeight.Bold,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  verticalArrangement = Arrangement.spacedBy(8.dp),
+                  maxItemsInEachRow = 3,
+                ) {
                   OutlinedButton(
                     onClick = { onPrintTicket(past.id) },
                     enabled = !isBusy,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1f).widthIn(min = 90.dp).heightIn(min = 48.dp),
                   ) {
                     Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Imprimir", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    Text("Imprimir", fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                   }
                   OutlinedButton(
                     onClick = {
@@ -383,28 +401,31 @@ fun ShiftCloseScreen(
                       downloadLauncher.launch("balance_turno_${past.id}.pdf")
                     },
                     enabled = !isBusy,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1f).widthIn(min = 90.dp).heightIn(min = 48.dp),
                   ) {
                     Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("PDF", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    Text("PDF", fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                   }
                   OutlinedButton(
                     onClick = { onSharePdf(past.id) },
                     enabled = !isBusy,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1f).widthIn(min = 90.dp).heightIn(min = 48.dp),
                   ) {
                     Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Compartir", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    Text("Compartir", fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                   }
                 }
                 if (!state.isServerMode && index == 0 && state.licenseStatus.canWrite) {
                   OutlinedButton(
                     onClick = { pendingReopenShiftId = past.id },
                     enabled = !isBusy,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("shift_reopen_last_button"),
                   ) {
                     Text("Reabrir último turno", textAlign = TextAlign.Center)
@@ -808,17 +829,24 @@ fun ShiftCloseScreen(
         Card(modifier = Modifier.fillMaxWidth()) {
           Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Movimientos rápidos del turno", style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+              maxItemsInEachRow = 2,
+            ) {
               OutlinedButton(
                 onClick = { showExpenseDialog = true },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("shift_expense_button"),
-              ) { Text("Registrar gasto", fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.weight(1f).widthIn(min = 136.dp).heightIn(min = 48.dp).testTag("shift_expense_button"),
+              ) { Text("Registrar gasto", fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis) }
               OutlinedButton(
                 onClick = { showAdjustDialog = true },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("shift_writeoff_dialog_button"),
-              ) { Text("Baja / ajuste", fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.weight(1f).widthIn(min = 136.dp).heightIn(min = 48.dp).testTag("shift_writeoff_dialog_button"),
+              ) { Text("Baja / ajuste", fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis) }
             }
           }
         }
@@ -916,27 +944,33 @@ fun ShiftCloseScreen(
               singleLine = true,
               modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+              maxItemsInEachRow = 2,
+            ) {
               OutlinedButton(
                 onClick = { showCameraScanner = true },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.weight(1f).widthIn(min = 130.dp).heightIn(min = 48.dp),
               ) {
                 Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Escanear", fontSize = 13.sp, maxLines = 1, softWrap = false)
+                Text("Escanear", fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
               }
               OutlinedButton(
                 onClick = { showAllProducts = !showAllProducts },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("shift_toggle_all_products_button"),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.weight(1f).widthIn(min = 130.dp).heightIn(min = 48.dp).testTag("shift_toggle_all_products_button"),
               ) {
                 Text(
                   text = if (showAllProducts) "Ver menos (10)" else "Ver todos (${sortedProducts.size})",
                   fontSize = 13.sp,
                   textAlign = TextAlign.Center,
-                  maxLines = 1,
-                  softWrap = false,
+                  maxLines = 2,
                   overflow = TextOverflow.Ellipsis,
                 )
               }

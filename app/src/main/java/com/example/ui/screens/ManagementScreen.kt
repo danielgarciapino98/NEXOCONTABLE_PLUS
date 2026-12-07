@@ -12,6 +12,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,8 +24,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
@@ -43,6 +47,7 @@ import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -86,11 +91,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.core.Formatters
 import com.example.core.LegalContent
 import com.example.core.TicketPrinter
 import com.example.core.LicenseReserveState
 import com.example.core.LicenseStatus
+import com.example.core.ServerUiLabels
 import com.example.core.SUPPORTED_CURRENCIES
 import com.example.core.SUPPORTED_DATE_FORMATS
 import com.example.data.backup.BackupPreview
@@ -157,6 +164,7 @@ fun ManagementScreen(
   onUpdateRolePermissions: (roleId: Long, permissions: List<String>, onDone: () -> Unit) -> Unit = { _, _, cb -> cb() },
   onSyncNow: () -> Unit = {},
   onDisconnectServer: () -> Unit = {},
+  onCheckAppUpdates: () -> Unit = {},
   onSetUserActive: (userId: Long, active: Boolean) -> Unit = { _, _ -> },
   onResetUserPassword: (userId: Long, newPassword: String, onDone: () -> Unit) -> Unit = { _, _, cb -> cb() },
   onLogout: () -> Unit,
@@ -238,6 +246,7 @@ fun ManagementScreen(
         onChangePassword = onChangePassword,
         onSyncNow = onSyncNow,
         onDisconnectServer = onDisconnectServer,
+        onCheckAppUpdates = onCheckAppUpdates,
         onLogout = onLogout,
       )
       MgmtTabKind.USERS -> UsersManagementTab(
@@ -651,7 +660,7 @@ private fun LicenseTab(
   }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsTab(
   state: NexoAppState,
@@ -670,6 +679,7 @@ private fun SettingsTab(
   onChangePassword: (String, String, () -> Unit) -> Unit,
   onSyncNow: () -> Unit,
   onDisconnectServer: () -> Unit,
+  onCheckAppUpdates: () -> Unit,
   onLogout: () -> Unit,
 ) {
   val nexo = LocalNexoColors.current
@@ -773,24 +783,37 @@ private fun SettingsTab(
                 color = nexo.warning,
               )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+              maxItemsInEachRow = 2,
+            ) {
               Button(
                 onClick = onSyncNow,
                 enabled = !isBusy && !state.isSyncing,
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_sync_now_button"),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.weight(1f).widthIn(min = 136.dp).heightIn(min = 48.dp).testTag("settings_sync_now_button"),
               ) {
                 Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(if (state.isSyncing) "Sincronizando..." else "Sincronizar")
+                Text(
+                  text = if (state.isSyncing) "Actualizando..." else "Actualizar ahora",
+                  maxLines = 2,
+                  textAlign = TextAlign.Center,
+                )
               }
               OutlinedButton(
                 onClick = onDisconnectServer,
                 enabled = !isBusy,
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_disconnect_server_button"),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.weight(1f).widthIn(min = 136.dp).heightIn(min = 48.dp).testTag("settings_disconnect_server_button"),
               ) {
                 Icon(Icons.Outlined.LinkOff, contentDescription = null, modifier = Modifier.size(18.dp), tint = nexo.loss)
                 Spacer(Modifier.width(6.dp))
-                Text("Cambiar IP", color = nexo.loss)
+                Text("Cambiar servidor", color = nexo.loss, maxLines = 2, textAlign = TextAlign.Center)
               }
             }
           }
@@ -1166,29 +1189,74 @@ private fun SettingsTab(
         border = BorderStroke(1.dp, nexo.cardBorder),
       ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.SystemUpdate, contentDescription = null, tint = nexo.mediumBlue)
+            Spacer(Modifier.width(8.dp))
+            Text("Versión y Actualizaciones", style = MaterialTheme.typography.titleMedium)
+          }
+          Text(
+            text = "Versión instalada: v${BuildConfig.VERSION_NAME} (código ${BuildConfig.VERSION_CODE})",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+          )
+          Text(
+            text = "Las actualizaciones oficiales se descargan directamente desde GitHub sin perder tus datos.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          OutlinedButton(
+            onClick = onCheckAppUpdates,
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_check_update_button"),
+          ) {
+            Icon(Icons.Outlined.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Buscar actualización ahora", maxLines = 2, textAlign = TextAlign.Center)
+          }
+        }
+      }
+    }
+
+    item {
+      Card(
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, nexo.cardBorder),
+      ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
           Text("Información legal", style = MaterialTheme.typography.titleMedium)
           Text(
             text = "Nexo Contable Pro — Software de gestión para pequeños negocios.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
-          OutlinedButton(
-            onClick = { legalTab = 0; showLegalDialog = true },
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_about_button"),
+          FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            maxItemsInEachRow = 2,
           ) {
-            Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Sobre nosotros")
-          }
-          OutlinedButton(
-            onClick = { legalTab = 1; showLegalDialog = true },
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_privacy_button"),
-          ) {
-            Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Política de privacidad")
+            OutlinedButton(
+              onClick = { legalTab = 0; showLegalDialog = true },
+              shape = RoundedCornerShape(12.dp),
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+              modifier = Modifier.weight(1f).widthIn(min = 136.dp).heightIn(min = 48.dp).testTag("settings_about_button"),
+            ) {
+              Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Sobre nosotros", maxLines = 2, textAlign = TextAlign.Center)
+            }
+            OutlinedButton(
+              onClick = { legalTab = 1; showLegalDialog = true },
+              shape = RoundedCornerShape(12.dp),
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+              modifier = Modifier.weight(1f).widthIn(min = 136.dp).heightIn(min = 48.dp).testTag("settings_privacy_button"),
+            ) {
+              Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Política de privacidad", maxLines = 2, textAlign = TextAlign.Center)
+            }
           }
           Text(
             text = "Contacto y soporte: +53 54344906",
@@ -1370,6 +1438,7 @@ private fun SettingsTab(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UsersManagementTab(
   state: NexoAppState,
@@ -1468,7 +1537,7 @@ private fun UsersManagementTab(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                   StatusPill(
-                    text = user.role,
+                    text = ServerUiLabels.roleSpanishName(user.role),
                     color = if (isOwner) Color(0xFF064E3B) else nexo.navy,
                     containerColor = if (isOwner) nexo.profitContainer else Color(0xFFE0E7FF),
                   )
@@ -1480,23 +1549,29 @@ private fun UsersManagementTab(
                 }
               }
               if (state.canManageUsers) {
-                Row(
+                FlowRow(
                   modifier = Modifier.fillMaxWidth(),
                   horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  verticalArrangement = Arrangement.spacedBy(8.dp),
+                  maxItemsInEachRow = 2,
                 ) {
                   OutlinedButton(
                     onClick = { roleTarget = user },
                     enabled = !isBusy,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("user_change_role_${user.username}"),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1f).widthIn(min = 132.dp).heightIn(min = 48.dp).testTag("user_change_role_${user.username}"),
                   ) {
-                    Text("Cambiar rol", maxLines = 1, softWrap = false)
+                    Text("Cambiar rol", maxLines = 2, textAlign = TextAlign.Center)
                   }
                   OutlinedButton(
                     onClick = { resetTarget = user.id to user.displayName },
                     enabled = !isBusy,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("user_reset_password_${user.username}"),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1f).widthIn(min = 132.dp).heightIn(min = 48.dp).testTag("user_reset_password_${user.username}"),
                   ) {
-                    Text("Nueva clave", maxLines = 1, softWrap = false)
+                    Text("Nueva clave", maxLines = 2, textAlign = TextAlign.Center)
                   }
                 }
               }
@@ -1519,22 +1594,23 @@ private fun UsersManagementTab(
                 Text("Roles y Permisos del Servidor", style = MaterialTheme.typography.titleMedium)
               }
               Text(
-                text = "Personaliza qué acciones puede ejecutar cada rol en el servidor.",
+                text = "Personaliza qué acciones puede ejecutar cada rol. Los cambios se aplican al instante y cada 12 segundos en los demás teléfonos.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
               state.serverRoles.forEach { role ->
+                val roleTitle = ServerUiLabels.roleSpanishName(role.code, role.name)
                 Card(
                   shape = MaterialTheme.shapes.small,
                   colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
                 ) {
                   Row(
                     modifier = Modifier.fillMaxWidth().padding(10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                   ) {
                     Column(modifier = Modifier.weight(1f)) {
-                      Text("${role.name} (${role.code})", style = MaterialTheme.typography.titleSmall)
+                      Text(roleTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                       Text(
                         text = "${role.permissions.size} permiso(s)" + if (role.description.isNotBlank()) " • ${role.description}" else "",
                         style = MaterialTheme.typography.labelSmall,
@@ -1544,9 +1620,11 @@ private fun UsersManagementTab(
                     OutlinedButton(
                       onClick = { editingRole = role },
                       enabled = !isBusy,
+                      shape = RoundedCornerShape(12.dp),
+                      contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                       modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                      Text("Permisos")
+                      Text("Permisos", maxLines = 1)
                     }
                   }
                 }
@@ -1599,23 +1677,29 @@ private fun UsersManagementTab(
                 }
               }
               if (!isAdmin) {
-                Row(
+                FlowRow(
                   modifier = Modifier.fillMaxWidth(),
                   horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  verticalArrangement = Arrangement.spacedBy(8.dp),
+                  maxItemsInEachRow = 2,
                 ) {
                   OutlinedButton(
                     onClick = { onSetUserActive(user.id, !user.isActive) },
                     enabled = !isBusy,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("user_toggle_active_${user.username}"),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1f).widthIn(min = 132.dp).heightIn(min = 48.dp).testTag("user_toggle_active_${user.username}"),
                   ) {
-                    Text(if (user.isActive) "Desactivar" else "Reactivar", maxLines = 1, softWrap = false)
+                    Text(if (user.isActive) "Desactivar" else "Reactivar", maxLines = 2, textAlign = TextAlign.Center)
                   }
                   OutlinedButton(
                     onClick = { resetTarget = user.id to user.displayName },
                     enabled = !isBusy,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("user_reset_password_${user.username}"),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1f).widthIn(min = 132.dp).heightIn(min = 48.dp).testTag("user_reset_password_${user.username}"),
                   ) {
-                    Text("Cambiar PIN", maxLines = 1, softWrap = false)
+                    Text("Cambiar PIN", maxLines = 2, textAlign = TextAlign.Center)
                   }
                 }
               }
@@ -1658,15 +1742,17 @@ private fun UsersManagementTab(
           )
           if (state.isServerMode) {
             Text("Rol inicial:", style = MaterialTheme.typography.labelLarge)
-            Row(
-              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            FlowRow(
+              modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(6.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
               roleOptions.forEach { code ->
+                val serverRoleName = state.serverRoles.firstOrNull { it.code.equals(code, ignoreCase = true) }?.name
                 FilterChip(
                   selected = selectedRole.equals(code, ignoreCase = true),
                   onClick = { selectedRole = code },
-                  label = { Text(code) },
+                  label = { Text(ServerUiLabels.roleSpanishName(code, serverRoleName), maxLines = 1) },
                 )
               }
             }
@@ -1722,15 +1808,17 @@ private fun UsersManagementTab(
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text("Usuario: ${target.username}", style = MaterialTheme.typography.bodySmall)
-          Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          FlowRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
             roleOptions.forEach { code ->
+              val serverRoleName = state.serverRoles.firstOrNull { it.code.equals(code, ignoreCase = true) }?.name
               FilterChip(
                 selected = selectedRole.equals(code, ignoreCase = true),
                 onClick = { selectedRole = code },
-                label = { Text(code) },
+                label = { Text(ServerUiLabels.roleSpanishName(code, serverRoleName), maxLines = 1) },
               )
             }
           }
@@ -1749,10 +1837,11 @@ private fun UsersManagementTab(
   }
 
   editingRole?.let { role ->
+    val roleTitle = ServerUiLabels.roleSpanishName(role.code, role.name)
     var selectedPerms by remember(role.id) { mutableStateOf(role.permissions.toSet()) }
     AlertDialog(
       onDismissRequest = { editingRole = null },
-      title = { Text("Permisos: ${role.name}") },
+      title = { Text("Permisos: $roleTitle") },
       text = {
         Column(
           modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
@@ -1763,6 +1852,9 @@ private fun UsersManagementTab(
           } else {
             state.serverPermissions.forEach { perm ->
               val checked = perm.code in selectedPerms
+              val spanishTitle = ServerUiLabels.permissionSpanishTitle(perm.code, perm.description)
+              val extraDesc = perm.description.trim()
+                .takeIf { it.isNotEmpty() && !it.equals(spanishTitle, ignoreCase = true) }
               Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1774,10 +1866,10 @@ private fun UsersManagementTab(
                   },
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                  Text(perm.code, style = MaterialTheme.typography.labelMedium)
-                  if (perm.description.isNotBlank()) {
+                  Text(spanishTitle, style = MaterialTheme.typography.labelLarge)
+                  if (extraDesc != null) {
                     Text(
-                      text = perm.description,
+                      text = extraDesc,
                       style = MaterialTheme.typography.labelSmall,
                       color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1794,7 +1886,7 @@ private fun UsersManagementTab(
             onUpdateRolePermissions(role.id, selectedPerms.toList()) { editingRole = null }
           },
           enabled = !isBusy,
-        ) { Text("Guardar") }
+        ) { Text("Guardar y aplicar") }
       },
       dismissButton = { TextButton(onClick = { editingRole = null }) { Text("Cancelar") } },
     )

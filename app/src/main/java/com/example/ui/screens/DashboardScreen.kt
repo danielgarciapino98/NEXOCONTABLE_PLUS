@@ -11,6 +11,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +23,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
@@ -77,12 +81,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.DashboardPeriod
 import com.example.core.Formatters
 import com.example.core.LicenseStatus
 import com.example.core.NexoNotificationHelper
+import com.example.core.ServerUiLabels
 import com.example.core.TicketPrinter
 import com.example.data.local.CashMovementType
 import com.example.data.local.PaymentMethod
@@ -116,6 +122,7 @@ private data class RecentOperationItem(
   val timestamp: Long,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DashboardScreen(
   state: NexoAppState,
@@ -157,14 +164,7 @@ fun DashboardScreen(
   val activeUser = authAccount?.username ?: config.ownerName
   val activeDisplayName = authAccount?.displayName?.ifBlank { activeUser } ?: config.ownerName
   val roleLabel = if (state.isServerMode) {
-    when (authAccount?.role?.uppercase()) {
-      "OWNER" -> "Dueño"
-      "ADMIN" -> "Administrador"
-      "WAREHOUSE" -> "Almacenero"
-      "SELLER" -> "Vendedor"
-      "CASHIER" -> "Cajero"
-      else -> authAccount?.role ?: "Operador"
-    }
+    ServerUiLabels.roleSpanishName(authAccount?.role.orEmpty())
   } else {
     if (state.isSeller) "Vendedor" else "Administrador"
   }
@@ -411,6 +411,19 @@ fun DashboardScreen(
                   )
                 }
               }
+              if (state.isServerMode) {
+                IconButton(
+                  onClick = onSyncNow,
+                  enabled = !state.isSyncing,
+                  modifier = Modifier.testTag("dashboard_header_refresh_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Outlined.Sync,
+                    contentDescription = "Actualizar datos y permisos",
+                    tint = Color.White,
+                  )
+                }
+              }
               if (state.canReadAllReports) {
                 IconButton(
                   onClick = onNavigateToReports,
@@ -602,15 +615,25 @@ fun DashboardScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
             }
+            Text(
+              text = "Actualización automática cada 12 s (datos y permisos)",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             OutlinedButton(
               onClick = onSyncNow,
               enabled = !state.isSyncing,
-              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-              modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("dashboard_sync_now_button"),
+              shape = RoundedCornerShape(12.dp),
+              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("dashboard_sync_now_button"),
             ) {
-              Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
-              Spacer(Modifier.width(6.dp))
-              Text(if (state.isSyncing) "Sincronizando..." else "Sincronizar ahora", maxLines = 1, softWrap = false)
+              Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(8.dp))
+              Text(
+                text = if (state.isSyncing) "Actualizando..." else "Actualizar ahora",
+                maxLines = 2,
+                textAlign = TextAlign.Center,
+              )
             }
           }
         }
@@ -653,9 +676,10 @@ fun DashboardScreen(
             if (canCloseHere) {
               Button(
                 onClick = onCloseShiftRequested,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("dashboard_close_shift_button"),
-              ) { Text("Cerrar turno", maxLines = 1, softWrap = false) }
+              ) { Text("Cerrar turno", maxLines = 2, textAlign = TextAlign.Center) }
             }
           } else {
             Text(
@@ -666,23 +690,27 @@ fun DashboardScreen(
             val canOpenHere = if (state.isServerMode) (state.canSell || state.canOperateCash) else state.licenseStatus.canWrite
             val hasClosedHistory = !state.isSeller && workShifts.any { it.closedAt != null }
             if (canOpenHere || hasClosedHistory) {
-              Row(
+              FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                maxItemsInEachRow = 2,
               ) {
                 if (canOpenHere) {
                   Button(
                     onClick = { showOpenShift = true },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_open_shift_button"),
-                  ) { Text("Abrir turno", maxLines = 1, softWrap = false) }
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1f).widthIn(min = 132.dp).heightIn(min = 48.dp).testTag("dashboard_open_shift_button"),
+                  ) { Text("Abrir turno", maxLines = 2, textAlign = TextAlign.Center) }
                 }
                 if (hasClosedHistory) {
                   OutlinedButton(
                     onClick = onCloseShiftRequested,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_shift_history_button"),
-                  ) { Text("Historial", maxLines = 1, softWrap = false) }
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1f).widthIn(min = 132.dp).heightIn(min = 48.dp).testTag("dashboard_shift_history_button"),
+                  ) { Text("Historial", maxLines = 2, textAlign = TextAlign.Center) }
                 }
               }
             }
@@ -741,21 +769,25 @@ fun DashboardScreen(
                 }
               }
             }
-            Row(
+            FlowRow(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+              maxItemsInEachRow = 2,
             ) {
               OutlinedButton(
                 onClick = { showCashRegistersDialog = true },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_manage_registers_button"),
-              ) { Text("Cajas y permisos", maxLines = 1, softWrap = false) }
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.weight(1f).widthIn(min = 136.dp).heightIn(min = 48.dp).testTag("dashboard_manage_registers_button"),
+              ) { Text("Cajas y permisos", maxLines = 2, textAlign = TextAlign.Center) }
               Button(
                 onClick = { showGlobalCloseDialog = true },
                 enabled = state.cashRegisters.isNotEmpty(),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_global_close_button"),
-              ) { Text("Cierre global", maxLines = 1, softWrap = false) }
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.weight(1f).widthIn(min = 136.dp).heightIn(min = 48.dp).testTag("dashboard_global_close_button"),
+              ) { Text("Cierre global", maxLines = 2, textAlign = TextAlign.Center) }
             }
           }
         }
@@ -803,38 +835,46 @@ fun DashboardScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
             }
-            Row(
+            FlowRow(
               modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(10.dp),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+              maxItemsInEachRow = 2,
             ) {
               if (state.canSell) {
                 Button(
                   onClick = onNavigateToSales,
-                  modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("seller_quick_sales_button"),
+                  shape = RoundedCornerShape(12.dp),
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                  modifier = Modifier.weight(1f).widthIn(min = 136.dp).heightIn(min = 48.dp).testTag("seller_quick_sales_button"),
                 ) {
                   Icon(Icons.Outlined.PointOfSale, contentDescription = null, modifier = Modifier.size(18.dp))
                   Spacer(Modifier.width(6.dp))
-                  Text("Ir a Ventas", maxLines = 1, softWrap = false)
+                  Text("Ir a Ventas", maxLines = 2, textAlign = TextAlign.Center)
                 }
               }
               if (state.canViewInventoryTab) {
                 Button(
                   onClick = onNavigateToInventory,
-                  modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("operator_quick_inventory_button"),
+                  shape = RoundedCornerShape(12.dp),
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                  modifier = Modifier.weight(1f).widthIn(min = 136.dp).heightIn(min = 48.dp).testTag("operator_quick_inventory_button"),
                 ) {
                   Icon(Icons.Outlined.Inventory2, contentDescription = null, modifier = Modifier.size(18.dp))
                   Spacer(Modifier.width(6.dp))
-                  Text("Inventario", maxLines = 1, softWrap = false)
+                  Text("Inventario", maxLines = 2, textAlign = TextAlign.Center)
                 }
               }
               if (state.canCreateExpense) {
                 OutlinedButton(
                   onClick = onNavigateToExpenses,
-                  modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("seller_quick_expenses_button"),
+                  shape = RoundedCornerShape(12.dp),
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                  modifier = Modifier.weight(1f).widthIn(min = 136.dp).heightIn(min = 48.dp).testTag("seller_quick_expenses_button"),
                 ) {
                   Icon(Icons.AutoMirrored.Outlined.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
                   Spacer(Modifier.width(6.dp))
-                  Text("Gastos", maxLines = 1, softWrap = false)
+                  Text("Gastos", maxLines = 2, textAlign = TextAlign.Center)
                 }
               }
             }
@@ -1334,12 +1374,17 @@ fun DashboardScreen(
               ) {
                 Column(modifier = Modifier.weight(1f)) {
                   Text(u.displayName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                  Text("${u.username} • ${u.role}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  Text(
+                    text = "${u.username} • ${ServerUiLabels.roleSpanishName(u.role)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
                 }
                 OutlinedButton(
                   onClick = { onAuthorizeUserOnRegister(targetRegId, u.id) {} },
-                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                ) { Text("Autorizar") }
+                  shape = RoundedCornerShape(10.dp),
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) { Text("Autorizar", maxLines = 1) }
               }
             }
           }

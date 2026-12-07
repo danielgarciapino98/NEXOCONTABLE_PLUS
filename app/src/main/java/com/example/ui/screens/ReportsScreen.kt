@@ -8,20 +8,23 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.DateRange
@@ -86,7 +89,7 @@ private data class KpiDrillDownDetail(
   val rows: List<KpiDrillDownRow>,
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ReportsScreen(
   state: NexoAppState,
@@ -175,9 +178,10 @@ fun ReportsScreen(
     // Date Range Presets + Custom Pickers
     item {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
+        FlowRow(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           DashboardPeriod.entries.forEach { period ->
             OutlinedButton(
@@ -186,14 +190,15 @@ fun ReportsScreen(
                 fromMs = s
                 toMs = e
               },
-              contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-              modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+              shape = RoundedCornerShape(12.dp),
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+              modifier = Modifier.weight(1f).widthIn(min = 76.dp).heightIn(min = 44.dp),
             ) {
               Text(
                 text = period.label,
                 fontSize = 12.sp,
                 maxLines = 1,
-                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
               )
             }
@@ -249,16 +254,32 @@ fun ReportsScreen(
     if (payload != null) {
       // Export PDF Actions
       item {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+          maxItemsInEachRow = 3,
+        ) {
           Button(
             onClick = { onSharePdf(payload) },
             enabled = !isBusy,
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("report_share_pdf_button"),
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+            modifier = Modifier
+              .weight(1f)
+              .widthIn(min = 96.dp)
+              .heightIn(min = 48.dp)
+              .testTag("report_share_pdf_button"),
           ) {
             Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
-            Text("Compartir", fontSize = 12.sp, maxLines = 1, softWrap = false)
+            Text(
+              text = "Compartir",
+              fontSize = 12.sp,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+              textAlign = TextAlign.Center,
+            )
           }
           OutlinedButton(
             onClick = {
@@ -266,22 +287,44 @@ fun ReportsScreen(
               savePdfLauncher.launch(fileName)
             },
             enabled = !isBusy,
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("report_save_pdf_button"),
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+            modifier = Modifier
+              .weight(1f)
+              .widthIn(min = 96.dp)
+              .heightIn(min = 48.dp)
+              .testTag("report_save_pdf_button"),
           ) {
             Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
-            Text("Guardar", fontSize = 12.sp, maxLines = 1, softWrap = false)
+            Text(
+              text = "Guardar",
+              fontSize = 12.sp,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+              textAlign = TextAlign.Center,
+            )
           }
           OutlinedButton(
             onClick = { onPrintPdf(context, payload) },
             enabled = !isBusy,
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("report_print_pdf_button"),
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+            modifier = Modifier
+              .weight(1f)
+              .widthIn(min = 96.dp)
+              .heightIn(min = 48.dp)
+              .testTag("report_print_pdf_button"),
           ) {
             Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
-            Text("Imprimir", fontSize = 12.sp, maxLines = 1, softWrap = false)
+            Text(
+              text = "Imprimir",
+              fontSize = 12.sp,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+              textAlign = TextAlign.Center,
+            )
           }
         }
       }

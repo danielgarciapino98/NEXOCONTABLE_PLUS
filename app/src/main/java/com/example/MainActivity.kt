@@ -713,6 +713,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                       onUpdateRolePermissions = viewModel::updateRolePermissions,
                       onSyncNow = viewModel::syncNow,
                       onDisconnectServer = viewModel::disconnectServer,
+                      onCheckAppUpdates = { viewModel.checkAppUpdateIfNeeded(rootContext, forceCheck = true) },
                       onSetUserActive = viewModel::setUserActive,
                       onResetUserPassword = viewModel::resetUserPassword,
                       onLogout = {

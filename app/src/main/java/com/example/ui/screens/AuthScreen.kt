@@ -166,6 +166,7 @@ fun AuthScreen(
               Button(
                 onClick = { showQrScanner = true },
                 enabled = !isBusy,
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                   .fillMaxWidth()
                   .height(50.dp)
@@ -179,6 +180,7 @@ fun AuthScreen(
               OutlinedButton(
                 onClick = onScanLanServers,
                 enabled = !isBusy && !isScanningLan,
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                   .fillMaxWidth()
                   .height(48.dp)
@@ -261,6 +263,7 @@ fun AuthScreen(
                   }
                 },
                 enabled = !isBusy,
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                   .fillMaxWidth()
                   .height(48.dp)
@@ -428,6 +431,7 @@ fun AuthScreen(
                   }
                 },
                 enabled = !isBusy,
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                   .fillMaxWidth()
                   .height(50.dp)
@@ -519,6 +523,7 @@ fun AuthScreen(
               Button(
                 onClick = { onLogin(username, password) },
                 enabled = !isBusy,
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                   .fillMaxWidth()
                   .height(50.dp)

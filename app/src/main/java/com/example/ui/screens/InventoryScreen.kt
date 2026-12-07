@@ -14,6 +14,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,6 +27,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -81,12 +85,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.core.Formatters
 import com.example.core.ProductMetadataCodec
+import com.example.core.ServerUiLabels
 import com.example.core.TicketPrinter
 import com.example.data.local.MovementType
 import com.example.data.local.ProductEntity
@@ -108,7 +114,7 @@ enum class InventoryFilterMode {
   ARCHIVED,
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun InventoryScreen(
   state: NexoAppState,
@@ -539,32 +545,54 @@ fun InventoryScreen(
                   )
                 }
                 if (state.canWriteWarehouse || state.canAssignInventory) {
-                  Row(
+                  FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    maxItemsInEachRow = 2,
                   ) {
                     if (state.canWriteWarehouse) {
                       Button(
                         onClick = { showWarehouseReceiptDialog = true },
                         enabled = !isBusy && state.products.isNotEmpty(),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("inventory_warehouse_receipt_btn"),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                          .weight(1f)
+                          .widthIn(min = 140.dp)
+                          .heightIn(min = 48.dp)
+                          .testTag("inventory_warehouse_receipt_btn"),
                       ) {
-                        Icon(Icons.Outlined.LocalShipping, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Outlined.LocalShipping, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Entrada almacén", maxLines = 1, softWrap = false)
+                        Text(
+                          text = "Entrada almacén",
+                          maxLines = 2,
+                          overflow = TextOverflow.Ellipsis,
+                          textAlign = TextAlign.Center,
+                        )
                       }
                     }
                     if (state.canAssignInventory) {
                       OutlinedButton(
                         onClick = { showAssignInventoryDialog = true },
                         enabled = !isBusy && state.products.isNotEmpty() && state.serverUsers.any { it.isActive },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("inventory_assign_seller_btn"),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                          .weight(1f)
+                          .widthIn(min = 140.dp)
+                          .heightIn(min = 48.dp)
+                          .testTag("inventory_assign_seller_btn"),
                       ) {
-                        Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Asignar vendedor", maxLines = 1, softWrap = false)
+                        Text(
+                          text = "Asignar vendedor",
+                          maxLines = 2,
+                          overflow = TextOverflow.Ellipsis,
+                          textAlign = TextAlign.Center,
+                        )
                       }
                     }
                   }
@@ -577,6 +605,7 @@ fun InventoryScreen(
             OutlinedButton(
               onClick = { showAvailableExportDialog = true },
               enabled = state.config != null && availableStockCount > 0,
+              shape = RoundedCornerShape(12.dp),
               contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
               modifier = Modifier
                 .fillMaxWidth()
@@ -587,9 +616,9 @@ fun InventoryScreen(
               Spacer(Modifier.width(8.dp))
               Text(
                 text = "Exportar / imprimir disponible ($availableStockCount)",
-                maxLines = 1,
-                softWrap = false,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
               )
             }
           }
@@ -773,7 +802,7 @@ fun InventoryScreen(
                       fontWeight = FontWeight.SemiBold,
                     )
                     StatusPill(
-                      text = a.status,
+                      text = ServerUiLabels.assignmentStatusSpanish(a.status),
                       color = nexo.profit,
                       containerColor = nexo.profitContainer,
                     )
@@ -1324,15 +1353,16 @@ fun InventoryScreen(
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           Text("Vendedor / cajero destino:", style = MaterialTheme.typography.labelMedium)
-          Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          FlowRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
           ) {
             activeUsers.forEach { u ->
               FilterChip(
                 selected = selectedSellerId == u.id,
                 onClick = { selectedSellerId = u.id; dialogErr = null },
-                label = { Text("${u.displayName} (${u.role})", maxLines = 1) },
+                label = { Text("${u.displayName} (${ServerUiLabels.roleSpanishName(u.role)})", maxLines = 1) },
               )
             }
           }

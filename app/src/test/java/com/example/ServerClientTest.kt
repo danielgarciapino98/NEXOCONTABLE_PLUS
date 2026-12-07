@@ -1,7 +1,9 @@
 package com.example
 
+import com.example.core.ServerUiLabels
 import com.example.data.remote.ApiHttpException
 import com.example.data.remote.NexoApiClient
+import com.example.data.remote.NexoSyncManager
 import com.example.data.remote.ServerJsonParser
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
@@ -12,9 +14,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.net.InetSocketAddress
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class ServerClientTest {
 
   @Test
@@ -158,5 +162,24 @@ class ServerClientTest {
     } finally {
       server.stop(0)
     }
+  }
+
+  @Test
+  fun `ServerUiLabels maps all role, permission, and status codes to Spanish and sync interval is 12s`() {
+    assertEquals("Dueño", ServerUiLabels.roleSpanishName("OWNER"))
+    assertEquals("Administrador", ServerUiLabels.roleSpanishName("ADMIN"))
+    assertEquals("Almacenero", ServerUiLabels.roleSpanishName("WAREHOUSE"))
+    assertEquals("Vendedor", ServerUiLabels.roleSpanishName("SELLER"))
+    assertEquals("Cajero", ServerUiLabels.roleSpanishName("CASHIER"))
+
+    assertEquals("Consultar catálogo de productos", ServerUiLabels.permissionSpanishTitle("catalog.read"))
+    assertEquals("Registrar ventas", ServerUiLabels.permissionSpanishTitle("sales.create"))
+    assertEquals("Cerrar turno propio", ServerUiLabels.permissionSpanishTitle("shifts.close.self"))
+
+    assertEquals("Aplicada", ServerUiLabels.assignmentStatusSpanish("POSTED"))
+    assertEquals("Pendiente", ServerUiLabels.assignmentStatusSpanish("PENDING"))
+    assertEquals("Cancelada", ServerUiLabels.assignmentStatusSpanish("CANCELLED"))
+
+    assertEquals(12_000L, NexoSyncManager.AUTO_SYNC_INTERVAL_MS)
   }
 }

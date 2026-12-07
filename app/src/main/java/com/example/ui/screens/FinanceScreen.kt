@@ -13,6 +13,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,9 +25,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -277,6 +281,7 @@ private fun resolveExpenseActorLabel(
     ?.displayName?.takeIf { it.isNotBlank() } ?: clean
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SellerShiftExpensesScreen(
   state: NexoAppState,
@@ -346,31 +351,53 @@ private fun SellerShiftExpensesScreen(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
-          Row(
+          FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            maxItemsInEachRow = 2,
           ) {
             if (canWrite) {
               Button(
                 onClick = { showNewExpense = true },
                 enabled = !isBusy && activeShift != null,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("seller_new_expense_button"),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier
+                  .weight(1f)
+                  .widthIn(min = 136.dp)
+                  .heightIn(min = 48.dp)
+                  .testTag("seller_new_expense_button"),
               ) {
                 Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Registrar gasto", maxLines = 1, softWrap = false)
+                Text(
+                  text = "Registrar gasto",
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                  textAlign = TextAlign.Center,
+                )
               }
             }
             OutlinedButton(
               onClick = { showExpenseHistory = true },
               enabled = !isBusy,
-              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("seller_expense_history_button"),
+              shape = RoundedCornerShape(12.dp),
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+              modifier = Modifier
+                .weight(1f)
+                .widthIn(min = 136.dp)
+                .heightIn(min = 48.dp)
+                .testTag("seller_expense_history_button"),
             ) {
               Icon(Icons.Outlined.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(4.dp))
-              Text("Ver todos (${shiftExpenses.size})", maxLines = 1, softWrap = false)
+              Text(
+                text = "Ver todos (${shiftExpenses.size})",
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+              )
             }
           }
         }
@@ -473,6 +500,7 @@ private fun SellerShiftExpensesScreen(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UnifiedFinanceScreen(
   state: NexoAppState,
@@ -604,29 +632,51 @@ private fun UnifiedFinanceScreen(
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(
+            FlowRow(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+              maxItemsInEachRow = 2,
             ) {
               if (canWritePurchase) {
                 Button(
                   onClick = { showNewPurchase = true },
                   enabled = !isBusy,
-                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                  modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("finance_new_purchase_button"),
+                  shape = RoundedCornerShape(12.dp),
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                  modifier = Modifier
+                    .weight(1f)
+                    .widthIn(min = 136.dp)
+                    .heightIn(min = 48.dp)
+                    .testTag("finance_new_purchase_button"),
                 ) {
-                  Text("Nueva entrada", maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
+                  Text(
+                    text = "Nueva entrada",
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                  )
                 }
               }
               OutlinedButton(
                 onClick = { showPurchaseHistory = true },
                 enabled = !isBusy,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("finance_purchase_history_button"),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier
+                  .weight(1f)
+                  .widthIn(min = 136.dp)
+                  .heightIn(min = 48.dp)
+                  .testTag("finance_purchase_history_button"),
               ) {
                 Icon(Icons.Outlined.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Historial (${state.purchases.size})", maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
+                Text(
+                  text = "Historial (${state.purchases.size})",
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                  textAlign = TextAlign.Center,
+                )
               }
             }
           }
@@ -639,29 +689,50 @@ private fun UnifiedFinanceScreen(
         Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, nexo.cardBorder)) {
           Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Gastos", style = MaterialTheme.typography.titleMedium)
-            Row(
+            FlowRow(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+              maxItemsInEachRow = 2,
             ) {
               if (canWrite) {
                 Button(
                   onClick = { showNewExpense = true },
                   enabled = !isBusy,
-                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                  modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                  shape = RoundedCornerShape(12.dp),
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                  modifier = Modifier
+                    .weight(1f)
+                    .widthIn(min = 136.dp)
+                    .heightIn(min = 48.dp),
                 ) {
-                  Text("Registrar gasto", maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
+                  Text(
+                    text = "Registrar gasto",
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                  )
                 }
               }
             OutlinedButton(
               onClick = { showExpenseHistory = true },
               enabled = !isBusy,
-              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("finance_expense_history_button"),
+              shape = RoundedCornerShape(12.dp),
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+              modifier = Modifier
+                .weight(1f)
+                .widthIn(min = 136.dp)
+                .heightIn(min = 48.dp)
+                .testTag("finance_expense_history_button"),
             ) {
               Icon(Icons.Outlined.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(4.dp))
-              Text("Ver todos (${state.expenses.size})", maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
+              Text(
+                text = "Ver todos (${state.expenses.size})",
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+              )
             }
           }
           if (state.expenses.isEmpty()) {
@@ -708,8 +779,9 @@ private fun UnifiedFinanceScreen(
             Text("Cuentas bancarias y QR", style = MaterialTheme.typography.titleMedium)
             OutlinedButton(
               onClick = { onOpenAudits(2) },
-              modifier = Modifier.fillMaxWidth().height(48.dp).testTag("finance_open_audits_button"),
-            ) { Text("Cuentas bancarias y QR", maxLines = 1) }
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("finance_open_audits_button"),
+            ) { Text("Cuentas bancarias y QR", maxLines = 2, textAlign = TextAlign.Center) }
           }
         }
       }

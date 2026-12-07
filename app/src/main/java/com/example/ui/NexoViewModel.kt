@@ -17,6 +17,7 @@ import com.example.core.LicenseReserveState
 import com.example.core.LicenseStatus
 import com.example.core.NexoNotificationHelper
 import com.example.core.PartialCutDraft
+import com.example.core.ServerUiLabels
 import com.example.core.TicketPrinter
 import com.example.core.LocalImageStore
 import com.example.data.backup.BackupManager
@@ -632,7 +633,10 @@ class NexoViewModel(
     val manager = appUpdateManager ?: return
     if (_updateState.value !is AppUpdateUiState.Idle && !forceCheck) return
     if (updateCheckJob?.isActive == true) return
-    if (!manager.hasNetwork(context)) return
+    if (!manager.hasNetwork(context)) {
+      if (forceCheck) notify("Sin conexión a Internet para buscar actualizaciones.")
+      return
+    }
 
     val appCtx = context.applicationContext
     updateCheckJob = viewModelScope.launch {
@@ -670,9 +674,16 @@ class NexoViewModel(
           is AppUpdateManager.CheckOutcome.UpToDate -> {
             lastSuccessfulUpdateCheckInSessionMs = outcome.checkedAtMs
             repository.recordSuccessfulUpdateCheck(outcome.checkedAtMs, outcome.etag)
+            if (forceCheck) {
+              notify("Ya tienes la versión más reciente (v${BuildConfig.VERSION_NAME}).")
+            }
           }
-          AppUpdateManager.CheckOutcome.SkippedCooldown,
-          is AppUpdateManager.CheckOutcome.FailedSilently -> Unit
+          AppUpdateManager.CheckOutcome.SkippedCooldown -> Unit
+          is AppUpdateManager.CheckOutcome.FailedSilently -> {
+            if (forceCheck) {
+              notify("No se pudo buscar actualizaciones (${outcome.reason}).")
+            }
+          }
         }
       }
     }
@@ -833,8 +844,8 @@ class NexoViewModel(
     if (!appState.value.isServerMode) return
     viewModelScope.launch {
       manager.pullAll()
-        .onSuccess { notify("Datos sincronizados con el servidor") }
-        .onFailure { notify(it.message ?: "No se pudo sincronizar ahora") }
+        .onSuccess { notify("Datos y permisos actualizados") }
+        .onFailure { notify(it.message ?: "No se pudo actualizar ahora") }
     }
   }
 
@@ -1042,7 +1053,10 @@ class NexoViewModel(
       _isBusy.value = true
       try {
         manager.updateUserRole(userId, roleCode)
-          .onSuccess { notify("Rol actualizado a $roleCode"); onDone() }
+          .onSuccess {
+            notify("Rol actualizado a ${ServerUiLabels.roleSpanishName(roleCode)}")
+            onDone()
+          }
           .onFailure { notify(it.message ?: "No se pudo actualizar el rol") }
       } finally {
         _isBusy.value = false
@@ -1058,7 +1072,10 @@ class NexoViewModel(
       _isBusy.value = true
       try {
         manager.updateRolePermissions(roleId, permissions)
-          .onSuccess { notify("Permisos de rol actualizados"); onDone() }
+          .onSuccess {
+            notify("Permisos actualizados y aplicados")
+            onDone()
+          }
           .onFailure { notify(it.message ?: "No se pudieron guardar los permisos") }
       } finally {
         _isBusy.value = false

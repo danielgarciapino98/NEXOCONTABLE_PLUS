@@ -99,9 +99,13 @@ class NexoSyncManager(
         if (cfg.isAuthenticated && !cfg.localStandaloneMode) {
           pullIncrementalOrFull()
         }
-        delay(20_000L)
+        delay(AUTO_SYNC_INTERVAL_MS)
       }
     }
+  }
+
+  companion object {
+    const val AUTO_SYNC_INTERVAL_MS = 12_000L
   }
 
   fun stopPeriodicSync() {
@@ -133,7 +137,7 @@ class NexoSyncManager(
         throw err
       }
       ServerConnectInfoDto(
-        service = health.service.ifBlank { "Nexo Contable Pro Server" },
+        service = health.service.ifBlank { "Servidor Nexo Contable Pro" },
         apiVersion = "0.1.0",
         loginEndpoint = "/auth/login",
         requiresIndividualLogin = true,
@@ -250,7 +254,7 @@ class NexoSyncManager(
         throw err
       }
       val me = meResult.getOrThrow()
-      if (me.role != cfg.userRole || me.permissions != cfg.permissions) {
+      if (me.role != cfg.userRole || me.permissions != cfg.permissions || me.displayName != cfg.displayName) {
         serverPreferences.saveAuthSession(
           token = cfg.authToken,
           userId = me.id,
@@ -272,6 +276,8 @@ class NexoSyncManager(
           warehouseMap = map
           _warehouseStock.value = map
         }
+      } else {
+        _warehouseStock.value = emptyMap()
       }
 
       val assignedItems = apiClient.getMyInventory(cfg.serverBaseUrl, cfg.authToken).getOrNull()
@@ -293,6 +299,8 @@ class NexoSyncManager(
         apiClient.getCashRegisters(cfg.serverBaseUrl, cfg.authToken).onSuccess {
           _cashRegisters.value = it
         }
+      } else {
+        _cashRegisters.value = emptyList()
       }
 
       if (hasPerm(perms, "reports.read.own") || hasPerm(perms, "reports.read.all")) {
@@ -309,6 +317,8 @@ class NexoSyncManager(
           _serverUsers.value = users
           repository.upsertSyncedUsers(users)
         }
+      } else {
+        _serverUsers.value = emptyList()
       }
 
       if (hasPerm(perms, "roles.manage")) {
@@ -318,18 +328,25 @@ class NexoSyncManager(
         apiClient.getPermissions(cfg.serverBaseUrl, cfg.authToken).onSuccess {
           _serverPermissions.value = it
         }
+      } else {
+        _serverRoles.value = emptyList()
+        _serverPermissions.value = emptyList()
       }
 
       if (hasPerm(perms, "reports.read.all")) {
         apiClient.getOverview(cfg.serverBaseUrl, cfg.authToken).onSuccess {
           _serverOverview.value = it
         }
+      } else {
+        _serverOverview.value = null
       }
 
       if (hasPerm(perms, "inventory.assign") || hasPerm(perms, "warehouse.read")) {
         apiClient.getAssignments(cfg.serverBaseUrl, cfg.authToken).onSuccess {
           _serverAssignments.value = it
         }
+      } else {
+        _serverAssignments.value = emptyList()
       }
 
       serverPreferences.setLastSyncMs(System.currentTimeMillis())
@@ -355,6 +372,35 @@ class NexoSyncManager(
     }
     runCatching {
       flushPendingOperationsInternal(cfg)
+
+      val meResult = apiClient.getMe(cfg.serverBaseUrl, cfg.authToken)
+      meResult.onFailure { err ->
+        if (err is ApiHttpException && err.statusCode == 401) {
+          logout()
+          return@runCatching
+        } else if (err is IOException) {
+          _connectionStatus.value = ServerConnectionStatus.RECONNECTING
+        }
+        return@runCatching
+      }
+      val me = meResult.getOrThrow()
+      val permissionsChanged =
+          me.role != cfg.userRole ||
+            me.permissions != cfg.permissions ||
+            me.displayName != cfg.displayName
+      if (permissionsChanged) {
+        serverPreferences.saveAuthSession(
+          token = cfg.authToken,
+          userId = me.id,
+          username = me.username,
+          displayName = me.displayName,
+          role = me.role,
+          permissions = me.permissions,
+        )
+        repository.syncServerSessionUser(me.username, me.displayName, me.role)
+      }
+      val perms = me.permissions
+
       val since = (cfg.lastSyncMs - 5_000L).coerceAtLeast(0L)
       val delta = apiClient.syncPull(cfg.serverBaseUrl, cfg.authToken, since).getOrElse { err ->
         if (err is ApiHttpException && err.statusCode == 401) {
@@ -372,15 +418,31 @@ class NexoSyncManager(
         val next = _myAssignedStock.value.toMutableMap()
         delta.sellerInventory.forEach { d -> next[d.productId] = d.quantity }
         _myAssignedStock.value = next
+      } else if (permissionsChanged) {
+        apiClient.getMyInventory(cfg.serverBaseUrl, cfg.authToken).onSuccess { items ->
+          _myAssignedStock.value = items.associate { it.productId to it.quantity }
+        }
       }
-      if (hasPerm(cfg.permissions, "warehouse.read")) {
+
+      if (hasPerm(perms, "warehouse.read")) {
         apiClient.getWarehouseInventory(cfg.serverBaseUrl, cfg.authToken).onSuccess { items ->
           val map = items.associate { it.productId to it.quantity }
           _warehouseStock.value = map
           repository.updateLocalProductStockSnapshots(map)
         }
+      } else {
+        _warehouseStock.value = emptyMap()
       }
-      if (hasPerm(cfg.permissions, "reports.read.own") || hasPerm(cfg.permissions, "reports.read.all")) {
+
+      if (hasPerm(perms, "cash.operate") || hasPerm(perms, "cash.close") || hasPerm(perms, "shifts.close.self")) {
+        apiClient.getCashRegisters(cfg.serverBaseUrl, cfg.authToken).onSuccess {
+          _cashRegisters.value = it
+        }
+      } else {
+        _cashRegisters.value = emptyList()
+      }
+
+      if (hasPerm(perms, "reports.read.own") || hasPerm(perms, "reports.read.all")) {
         apiClient.getSales(cfg.serverBaseUrl, cfg.authToken).onSuccess {
           repository.replaceSyncedSales(it)
         }
@@ -388,16 +450,48 @@ class NexoSyncManager(
           repository.replaceSyncedExpenses(it)
         }
       }
-      if (hasPerm(cfg.permissions, "reports.read.all")) {
+
+      if (hasPerm(perms, "users.manage")) {
+        apiClient.getUsers(cfg.serverBaseUrl, cfg.authToken).onSuccess { users ->
+          _serverUsers.value = users
+          repository.upsertSyncedUsers(users)
+        }
+      } else {
+        _serverUsers.value = emptyList()
+      }
+
+      if (hasPerm(perms, "roles.manage")) {
+        apiClient.getRoles(cfg.serverBaseUrl, cfg.authToken).onSuccess {
+          _serverRoles.value = it
+        }
+        if (_serverPermissions.value.isEmpty() || permissionsChanged) {
+          apiClient.getPermissions(cfg.serverBaseUrl, cfg.authToken).onSuccess {
+            _serverPermissions.value = it
+          }
+        }
+      } else {
+        _serverRoles.value = emptyList()
+        _serverPermissions.value = emptyList()
+      }
+
+      if (hasPerm(perms, "reports.read.all")) {
         apiClient.getOverview(cfg.serverBaseUrl, cfg.authToken).onSuccess {
           _serverOverview.value = it
         }
+      } else {
+        _serverOverview.value = null
       }
-      if (delta.assignments.isNotEmpty()) {
-        apiClient.getAssignments(cfg.serverBaseUrl, cfg.authToken).onSuccess {
-          _serverAssignments.value = it
+
+      if (hasPerm(perms, "inventory.assign") || hasPerm(perms, "warehouse.read")) {
+        if (delta.assignments.isNotEmpty() || permissionsChanged || _serverAssignments.value.isEmpty()) {
+          apiClient.getAssignments(cfg.serverBaseUrl, cfg.authToken).onSuccess {
+            _serverAssignments.value = it
+          }
         }
+      } else {
+        _serverAssignments.value = emptyList()
       }
+
       serverPreferences.setLastSyncMs(delta.serverTime)
       _connectionStatus.value = ServerConnectionStatus.ONLINE
       _lastSyncError.value = null
@@ -750,9 +844,11 @@ class NexoSyncManager(
   suspend fun updateUserRole(userId: Long, roleCode: String): Result<Unit> = runCatching {
     val cfg = serverPreferences.getConfig()
     apiClient.updateUserRole(cfg.serverBaseUrl, cfg.authToken, userId, roleCode).getOrThrow()
-    apiClient.getUsers(cfg.serverBaseUrl, cfg.authToken).onSuccess { users ->
-      _serverUsers.value = users
-      repository.upsertSyncedUsers(users)
+    pullAll().getOrElse {
+      apiClient.getUsers(cfg.serverBaseUrl, cfg.authToken).onSuccess { users ->
+        _serverUsers.value = users
+        repository.upsertSyncedUsers(users)
+      }
     }
   }
 
@@ -791,8 +887,10 @@ class NexoSyncManager(
   suspend fun updateRolePermissions(roleId: Long, permissions: List<String>): Result<Unit> = runCatching {
     val cfg = serverPreferences.getConfig()
     apiClient.updateRolePermissions(cfg.serverBaseUrl, cfg.authToken, roleId, permissions).getOrThrow()
-    apiClient.getRoles(cfg.serverBaseUrl, cfg.authToken).onSuccess {
-      _serverRoles.value = it
+    pullAll().getOrElse {
+      apiClient.getRoles(cfg.serverBaseUrl, cfg.authToken).onSuccess {
+        _serverRoles.value = it
+      }
     }
   }
 }

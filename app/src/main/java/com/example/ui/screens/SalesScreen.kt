@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -351,12 +352,13 @@ fun SalesScreen(
                 )
                 OutlinedButton(
                   onClick = { showPartialCutDialog = true },
-                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                  shape = RoundedCornerShape(12.dp),
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                   modifier = Modifier.heightIn(min = 48.dp).testTag("sales_partial_cut_button"),
                 ) {
                   Icon(Icons.Outlined.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
                   Spacer(Modifier.width(6.dp))
-                  Text("Corte rápido (%)", maxLines = 1, softWrap = false)
+                  Text("Corte rápido (%)", maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
               }
             }
@@ -457,12 +459,13 @@ fun SalesScreen(
                   Button(
                     onClick = { onAddToCart(product) },
                     enabled = canWrite && hasStock,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.heightIn(min = 44.dp).testTag("add_to_cart_${product.code}"),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("add_to_cart_${product.code}"),
                   ) {
                     Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Agregar", maxLines = 1, softWrap = false)
+                    Text("Agregar", maxLines = 1, overflow = TextOverflow.Ellipsis)
                   }
                 }
               }
@@ -491,7 +494,8 @@ fun SalesScreen(
             ) {
               OutlinedButton(
                 onClick = { showCartSheet = true },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("pos_open_cart_button"),
               ) {
                 Icon(Icons.Outlined.ShoppingCart, contentDescription = "Ver carrito", modifier = Modifier.size(18.dp))
@@ -515,11 +519,12 @@ fun SalesScreen(
               Button(
                 onClick = { showCheckoutDialog = true },
                 enabled = canWrite && !isBusy && (!state.isServerMode || activeShift != null),
-                modifier = Modifier.height(48.dp).testTag("pos_checkout_button"),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("pos_checkout_button"),
               ) {
                 Icon(Icons.Outlined.PointOfSale, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
-                Text("Cobrar", maxLines = 1, softWrap = false)
+                Text("Cobrar", maxLines = 1, overflow = TextOverflow.Ellipsis)
               }
             }
           }
