@@ -317,7 +317,7 @@ private fun SellerShiftExpensesScreen(
   val nexo = LocalNexoColors.current
   val sym = state.config?.currencySymbol ?: "CUP "
   val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
-  val canWrite = if (state.isServerMode) state.canCreateExpense else state.licenseStatus.canWrite
+  val canWrite = if (state.isServerMode) state.canCreateExpense else true
   val callerUsername = (state.authState as? AuthGateState.Authenticated)?.username.orEmpty()
   var showNewExpense by remember { mutableStateOf(false) }
   var editingExpense by remember { mutableStateOf<ExpenseEntity?>(null) }
@@ -553,7 +553,7 @@ private fun UnifiedFinanceScreen(
   val nexo = LocalNexoColors.current
   val sym = state.config?.currencySymbol ?: "CUP "
   val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
-  val canWrite = if (state.isServerMode) state.canCreateExpense else state.licenseStatus.canWrite
+  val canWrite = if (state.isServerMode) state.canCreateExpense else true
   val canWritePurchase = if (state.isServerMode) state.canWriteWarehouse else canWrite
   val callerUsername = (state.authState as? AuthGateState.Authenticated)?.username.orEmpty()
   var showNewPurchase by remember { mutableStateOf(false) }
@@ -947,7 +947,7 @@ private fun PurchasesTab(
   val nexo = LocalNexoColors.current
   val sym = state.config?.currencySymbol ?: "$"
   val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
-  val canWrite = state.licenseStatus.canWrite
+  val canWrite = true
 
   var showNewPurchaseDialog by remember { mutableStateOf(false) }
   var pendingPayPurchase by remember { mutableStateOf<PurchaseEntity?>(null) }
@@ -2515,7 +2515,7 @@ private fun ExpensesTab(
   val nexo = LocalNexoColors.current
   val sym = state.config?.currencySymbol ?: "$"
   val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
-  val canWrite = state.licenseStatus.canWrite
+  val canWrite = true
   var showExpenseDialog by remember { mutableStateOf(false) }
   var selectedCategory by remember { mutableStateOf("Todas") }
 
@@ -2809,7 +2809,7 @@ private fun CashTab(
   val nexo = LocalNexoColors.current
   val sym = state.config?.currencySymbol ?: "CUP "
   val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
-  val canWrite = state.licenseStatus.canWrite
+  val canWrite = true
   val summary = state.cashSummary
 
   var manualMovementIsIncome by remember { mutableStateOf<Boolean?>(null) }

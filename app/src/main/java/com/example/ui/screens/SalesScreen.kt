@@ -144,7 +144,7 @@ fun SalesScreen(
   val hideCosts = isSeller || (state.isServerMode && !state.canReadAllReports)
   val sym = state.config?.currencySymbol ?: "CUP "
   val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
-  val canWrite = if (state.isServerMode) state.canSell else state.licenseStatus.canWrite
+  val canWrite = if (state.isServerMode) state.canSell else true
   val context = LocalContext.current
   val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestPermission(),

@@ -7,20 +7,13 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
-import android.util.Base64
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.DEFAULT_CUP_DENOMINATIONS
-import com.example.core.EmbeddedLicenseCodes
 import com.example.core.Formatters
-import com.example.core.LicenseContract
-import com.example.core.LicenseStatus
-import com.example.core.LicenseValidationResult
-import com.example.core.LicenseVerifier
 import com.example.core.LocalImageStore
 import com.example.core.ProductMetadataCodec
 import com.example.core.TicketPrinter
-import com.example.data.backup.BackupManager
 import com.example.data.local.CashMovementType
 import com.example.data.local.ExpenseCategory
 import com.example.data.local.MovementType
@@ -57,10 +50,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
-import java.security.KeyPairGenerator
-import java.security.PrivateKey
-import java.security.Signature
-import java.security.spec.ECGenParameterSpec
 
 @Implements(PdfDocument.Page::class)
 class TestShadowPdfDocumentPage {
@@ -113,7 +102,6 @@ class NexoBusinessLogicTest {
   private lateinit var db: NexoDatabase
   private lateinit var imageStore: LocalImageStore
   private lateinit var repository: NexoRepository
-  private lateinit var backupManager: BackupManager
   private lateinit var pdfGenerator: PdfGenerator
 
   @Before
@@ -124,8 +112,7 @@ class NexoBusinessLogicTest {
       .build()
     imageStore = LocalImageStore(context)
     val prefs = SessionPreferences(context)
-    repository = NexoRepository(db, prefs, LicenseVerifier())
-    backupManager = BackupManager(db, imageStore)
+    repository = NexoRepository(db, prefs)
     pdfGenerator = PdfGenerator(context)
   }
 
@@ -143,17 +130,6 @@ class NexoBusinessLogicTest {
     }
     bmp.recycle()
     return file
-  }
-
-  private fun signLicensePayload(privateKey: PrivateKey, json: JSONObject): String {
-    val payloadBytes = json.toString().toByteArray(StandardCharsets.UTF_8)
-    val signer = Signature.getInstance("SHA256withECDSA")
-    signer.initSign(privateKey)
-    signer.update(payloadBytes)
-    val sigBytes = signer.sign()
-    val pB64 = Base64.encodeToString(payloadBytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
-    val sB64 = Base64.encodeToString(sigBytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
-    return "${LicenseContract.TOKEN_PREFIX}.$pB64.$sB64"
   }
 
   @Test
@@ -509,133 +485,6 @@ class NexoBusinessLogicTest {
   }
 
   @Test
-  fun `backup v2 includes product photos, QR images, accounts and audits, and rejects tampered files`() = runBlocking {
-    repository.setupBusinessAndAdmin("Negocio Backup", "Luis", "admin", "1234", "CUP", "CUP ", 10_000L).getOrThrow()
-    val prodPhotoFile = createSampleJpgFile("prod_photo.jpg")
-    val prodPhotoPath = imageStore.saveProductImageFromFile(prodPhotoFile).getOrThrow()
-    val qrFile = createSampleJpgFile("acc_qr.jpg")
-    val qrPath = imageStore.saveOriginalQrImageFromUri(Uri.fromFile(qrFile)).getOrThrow()
-
-    repository.saveProduct(
-      existingId = null,
-      code = "SKU1",
-      name = "CafÃ© Molido",
-      description = "",
-      category = "Alimentos",
-      costPriceCents = 300L,
-      salePriceCents = 600L,
-      initialStock = 12.0,
-      minStock = 2.0,
-      performedBy = "admin",
-      imagePath = prodPhotoPath,
-    ).getOrThrow()
-    repository.savePaymentAccount(
-      existingId = null,
-      holderName = "Luis",
-      bankName = "BANDEC",
-      accountOrCardNumber = "9204111122223333",
-      phoneNumber = "53334444",
-      currencyCode = "CUP",
-      qrImagePath = qrPath,
-      supportsTransfer = true,
-      supportsTransfermovil = true,
-    ).getOrThrow()
-
-    val validJson = backupManager.createBackupJson()
-    val preview = backupManager.validateBackup(validJson).getOrThrow()
-    assertEquals(BackupManager.FORMAT_VERSION, preview.formatVersion)
-    assertEquals(1, preview.productsCount)
-    assertEquals(1, preview.accountsCount)
-
-    // Tampered backup must be rejected without touching live DB
-    val tampered = validJson.replace("CafÃ© Molido", "CafÃ© Alterado")
-    assertTrue(backupManager.validateBackup(tampered).isFailure)
-    assertEquals("CafÃ© Molido", db.productDao().getByCode("SKU1")!!.name)
-
-    // Wipe DB and delete original files to verify Base64 photo/QR restoration
-    File(prodPhotoPath).delete()
-    File(qrPath).delete()
-    db.productDao().deleteAll()
-    db.paymentAccountDao().deleteAll()
-
-    backupManager.restoreVerifiedBackup(preview).getOrThrow()
-    val restoredProd = db.productDao().getByCode("SKU1")!!
-    val restoredAcc = db.paymentAccountDao().getAll().first()
-    assertEquals("CafÃ© Molido", restoredProd.name)
-    assertTrue(File(restoredProd.imagePath!!).exists())
-    assertTrue(File(restoredAcc.qrImagePath!!).exists())
-  }
-
-  @Test
-  fun `ECDSA license enforces device binding, single-use replay rejection, and read-only mode on expiration`() = runBlocking {
-    val kpg = KeyPairGenerator.getInstance("EC")
-    kpg.initialize(ECGenParameterSpec("secp256r1"))
-    val keyPair = kpg.generateKeyPair()
-    val pubBase64 = Base64.encodeToString(keyPair.public.encoded, Base64.NO_WRAP)
-
-    val customVerifier = LicenseVerifier(publicKeySpkiBase64 = pubBase64)
-    val customRepo = NexoRepository(db, SessionPreferences(context), customVerifier)
-
-    customRepo.setupBusinessAndAdmin("Tienda Licencia", "Carla", "admin", "1234", "CUP", "CUP ", 5_000L).getOrThrow()
-    val deviceId = customRepo.getBusinessConfig()!!.installationId
-    val now = System.currentTimeMillis()
-
-    val validToken = signLicensePayload(
-      keyPair.private,
-      JSONObject().apply {
-        put("v", 1)
-        put("licenseId", "NX-2026-0042")
-        put("business", "Tienda Licencia")
-        put("deviceId", deviceId)
-        put("plan", "MONTHLY")
-        put("migration", false)
-        put("issuedAt", now - 1_000L)
-        put("expiresAt", now + 30L * 86_400_000L)
-      },
-    )
-
-    // Activate valid token -> Active with activatedAt timestamp
-    val active = customRepo.activateLicense(validToken).getOrThrow()
-    assertEquals("NX-2026-0042", active.payload.licenseId)
-    assertTrue(active.canWrite)
-
-    // Single-use enforcement: activating the exact same token or licenseId again must fail
-    val replay = customRepo.activateLicense(validToken)
-    assertTrue(replay.isFailure)
-
-    // Wrong device rejected
-    assertTrue(customVerifier.verifyToken(validToken, "NX-OTHER", now) is LicenseValidationResult.Invalid)
-
-    // Tampered payload rejected
-    val parts = validToken.split(".")
-    val fakePayload = Base64.encodeToString(
-      JSONObject().apply {
-        put("v", 1)
-        put("licenseId", "NX-2026-0042")
-        put("business", "Tienda Licencia")
-        put("deviceId", deviceId)
-        put("plan", "MONTHLY")
-        put("issuedAt", now - 1_000L)
-        put("expiresAt", now + 365L * 86_400_000L)
-      }.toString().toByteArray(),
-      Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP,
-    )
-    assertTrue(customVerifier.verifyToken("${parts[0]}.$fakePayload.${parts[2]}", deviceId, now) is LicenseValidationResult.Invalid)
-
-    // Expired license keeps read/export enabled while blocking writes
-    val expiredStatus = customVerifier.evaluateCurrentStatus(
-      activeToken = validToken,
-      licenseActivatedAt = now - 1_000L,
-      trialStartedAt = now - 60L * 86_400_000L,
-      currentDeviceId = deviceId,
-      nowMs = now + 45L * 86_400_000L,
-    )
-    assertTrue(expiredStatus is LicenseStatus.Expired)
-    assertFalse(expiredStatus.canWrite)
-    assertTrue(expiredStatus.canReadAndExport)
-  }
-
-  @Test
   fun `Room MIGRATION_1_2 preserves existing v1 records and adds v2 tables`() = runBlocking {
     val dbName = "migration_test_v1_to_v2.db"
     context.deleteDatabase(dbName)
@@ -880,7 +729,7 @@ class NexoBusinessLogicTest {
   }
 
   @Test
-  fun `calendar-month licensing handles exact months, leap years, early renewal stacking, and clock rollback`() = runBlocking {
+  fun `calendar-month helper handles exact months and leap years`() {
     val cal = java.util.Calendar.getInstance()
     cal.set(2026, java.util.Calendar.NOVEMBER, 20, 10, 0, 0)
     val nov20 = cal.timeInMillis
@@ -899,108 +748,6 @@ class NexoBusinessLogicTest {
     val feb29 = java.util.Calendar.getInstance().apply { timeInMillis = Formatters.addCalendarMonths(cal.timeInMillis, 1) }
     assertEquals(java.util.Calendar.FEBRUARY, feb29.get(java.util.Calendar.MONTH))
     assertEquals(29, feb29.get(java.util.Calendar.DAY_OF_MONTH))
-
-    // Early renewal vs post-expiry + clock rollback
-    val kpg = KeyPairGenerator.getInstance("EC")
-    kpg.initialize(ECGenParameterSpec("secp256r1"))
-    val keyPair = kpg.generateKeyPair()
-    val pubBase64 = Base64.encodeToString(keyPair.public.encoded, Base64.NO_WRAP)
-    val verifier = LicenseVerifier(publicKeySpkiBase64 = pubBase64)
-    val repo = NexoRepository(db, SessionPreferences(context), verifier)
-
-    repo.setupBusinessAndAdmin("Negocio Mes", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
-    val deviceId = repo.getBusinessConfig()!!.installationId
-    val now = System.currentTimeMillis()
-
-    val tok1 = signLicensePayload(
-      keyPair.private,
-      JSONObject().apply {
-        put("v", 1)
-        put("licenseId", "NX-M-01")
-        put("business", "Negocio Mes")
-        put("deviceId", deviceId)
-        put("plan", "MONTHLY")
-        put("months", 1)
-        put("migration", false)
-        put("issuedAt", now - 1_000L)
-        put("expiresAt", Formatters.addCalendarMonths(now, 1))
-      },
-    )
-    val active1 = repo.activateLicense(tok1).getOrThrow()
-    val firstExp = active1.payload.expiresAt
-
-    // Early renewal while tok1 is active should extend on top of firstExp by 1 exact calendar month
-    val tok2 = signLicensePayload(
-      keyPair.private,
-      JSONObject().apply {
-        put("v", 1)
-        put("licenseId", "NX-M-02")
-        put("business", "Negocio Mes")
-        put("deviceId", deviceId)
-        put("plan", "MONTHLY")
-        put("months", 1)
-        put("migration", false)
-        put("issuedAt", now)
-        put("expiresAt", Formatters.addCalendarMonths(now, 1))
-      },
-    )
-    val active2 = repo.activateLicense(tok2).getOrThrow()
-    assertEquals(Formatters.addCalendarMonths(firstExp, 1), active2.payload.expiresAt)
-
-    // Anti-clock-rollback: even if system clock says 'now', a recorded maxSeenTimestampMs past expiresAt marks it Expired!
-    val rolledBackStatus = verifier.evaluateCurrentStatus(
-      activeToken = tok2,
-      licenseActivatedAt = now,
-      trialStartedAt = now,
-      currentDeviceId = deviceId,
-      nowMs = now,
-      licenseEffectiveExpiresAt = active2.payload.expiresAt,
-      maxSeenTimestampMs = active2.payload.expiresAt + 86_400_000L,
-    )
-    assertTrue(rolledBackStatus is LicenseStatus.Expired)
-  }
-
-  @Test
-  fun `backup restore preserves active device license and unions consumed tokens`() = runBlocking {
-    val kpg = KeyPairGenerator.getInstance("EC")
-    kpg.initialize(ECGenParameterSpec("secp256r1"))
-    val keyPair = kpg.generateKeyPair()
-    val pubBase64 = Base64.encodeToString(keyPair.public.encoded, Base64.NO_WRAP)
-    val customRepo = NexoRepository(db, SessionPreferences(context), LicenseVerifier(pubBase64))
-
-    customRepo.setupBusinessAndAdmin("Tienda Respaldo", "Luis", "admin", "1234", "CUP", "CUP ", 1_000L).getOrThrow()
-    val deviceId = customRepo.getBusinessConfig()!!.installationId
-    val now = System.currentTimeMillis()
-
-    val tokA = signLicensePayload(
-      keyPair.private,
-      JSONObject().apply {
-        put("v", 1); put("licenseId", "NX-BK-A"); put("business", "Tienda Respaldo")
-        put("deviceId", deviceId); put("plan", "MONTHLY"); put("months", 1)
-        put("issuedAt", now - 1_000L); put("expiresAt", Formatters.addCalendarMonths(now, 1))
-      },
-    )
-    customRepo.activateLicense(tokA).getOrThrow()
-    val backupJson = backupManager.createBackupJson()
-
-    // Activate newer token B after backup was created
-    val tokB = signLicensePayload(
-      keyPair.private,
-      JSONObject().apply {
-        put("v", 1); put("licenseId", "NX-BK-B"); put("business", "Tienda Respaldo")
-        put("deviceId", deviceId); put("plan", "MONTHLY"); put("months", 1)
-        put("issuedAt", now); put("expiresAt", Formatters.addCalendarMonths(now, 1))
-      },
-    )
-    customRepo.activateLicense(tokB).getOrThrow()
-
-    val preview = backupManager.validateBackup(backupJson).getOrThrow()
-    backupManager.restoreVerifiedBackup(preview).getOrThrow()
-
-    val cfgAfterRestore = customRepo.getBusinessConfig()!!
-    assertEquals(tokB, cfgAfterRestore.activeLicenseToken)
-    assertNotNull(db.consumedLicenseTokenDao().findByLicenseId("NX-BK-A"))
-    assertNotNull(db.consumedLicenseTokenDao().findByLicenseId("NX-BK-B"))
   }
 
   @Test
@@ -1273,11 +1020,7 @@ class NexoBusinessLogicTest {
   }
 
   @Test
-  fun `7-day trial and 12 sequential calendar-month codes yield exact 1-year date preserving anchor day`() {
-    assertEquals(7L, LicenseContract.TRIAL_DURATION_DAYS)
-    assertEquals(300, EmbeddedLicenseCodes.count())
-    assertFalse(EmbeddedLicenseCodes.matches(1, "INVALID-CODE-XYZ"))
-
+  fun `12 sequential calendar-month steps yield exact 1-year date preserving anchor day`() {
     val cal = java.util.Calendar.getInstance()
     cal.set(2026, java.util.Calendar.JANUARY, 31, 9, 30, 0)
     cal.set(java.util.Calendar.MILLISECOND, 0)
@@ -1296,7 +1039,7 @@ class NexoBusinessLogicTest {
     assertEquals(java.util.Calendar.MARCH, marCal.get(java.util.Calendar.MONTH))
     assertEquals(31, marCal.get(java.util.Calendar.DAY_OF_MONTH))
 
-    // Remaining 10 codes -> total 12 codes = Jan 31, 2027 (1 exact calendar year)
+    // Remaining 10 months -> total 12 months = Jan 31, 2027 (1 exact calendar year)
     repeat(10) {
       current = Formatters.addCalendarMonthsWithAnchor(current, 1, anchorDay)
     }
@@ -1307,122 +1050,12 @@ class NexoBusinessLogicTest {
   }
 
   @Test
-  fun `ZIP backup exports images and SHA-256 manifest without Base64 bloat, detects tampering, and keeps JSON compatibility`() = runBlocking {
-    val zipMgr = BackupManager(db, imageStore, context)
-    repository.setupBusinessAndAdmin("Comercial ZIP", "Luis", "admin", "1234", "CUP", "CUP ", 5_000L).getOrThrow()
-
-    val imgBytes = createSampleJpgFile("zip_prod.jpg").readBytes()
-    val savedImgPath = imageStore.saveProductImageBytes(imgBytes)!!
-    val savedQrPath = imageStore.saveQrImageBytes(imgBytes)!!
-
-    val prod = repository.saveProduct(
-      existingId = null,
-      code = "ZIP-01",
-      name = "Café Molido",
-      description = "",
-      category = "Alimentos",
-      costPriceCents = 1_500L,
-      salePriceCents = 2_500L,
-      initialStock = 12.0,
-      minStock = 3.0,
-      imagePath = savedImgPath,
-      performedBy = "admin",
-    ).getOrThrow()
-    repository.savePaymentAccount(
-      existingId = null,
-      holderName = "Luis",
-      bankName = "BPA",
-      accountOrCardNumber = "9205000011112222",
-      phoneNumber = "55551234",
-      currencyCode = "CUP",
-      qrImagePath = savedQrPath,
-      supportsTransfer = true,
-      supportsTransfermovil = true,
-    ).getOrThrow()
-
-    val zipFile = File(context.cacheDir, "nexo_test_backup.zip")
-    FileOutputStream(zipFile).use { fos -> zipMgr.createBackupZip(fos) }
-    assertTrue(zipFile.exists() && zipFile.length() > 0L)
-
-    // Verify ZIP entries
-    val entryNames = mutableSetOf<String>()
-    var backupJsonInsideZip = ""
-    java.util.zip.ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
-      var entry = zis.nextEntry
-      while (entry != null) {
-        entryNames += entry.name
-        if (entry.name == BackupManager.ZIP_ENTRY_JSON) {
-          backupJsonInsideZip = zis.readBytes().toString(StandardCharsets.UTF_8)
-        }
-        zis.closeEntry()
-        entry = zis.nextEntry
-      }
-    }
-    assertTrue(BackupManager.ZIP_ENTRY_JSON in entryNames)
-    assertTrue(BackupManager.ZIP_ENTRY_CHECKSUM in entryNames)
-    assertTrue(entryNames.any { it.startsWith("images/") })
-    assertTrue(entryNames.any { it.startsWith("qr/") })
-    assertFalse(backupJsonInsideZip.contains("productImagesBase64"))
-
-    val validPreview = zipMgr.validateBackupZip(zipFile).getOrThrow()
-    assertTrue(validPreview.isZip)
-    assertEquals(1, validPreview.productsCount)
-
-    // Tamper with backup_data.json inside a copied ZIP -> must fail SHA-256 verification
-    val tamperedZip = File(context.cacheDir, "nexo_test_tampered.zip")
-    java.util.zip.ZipOutputStream(FileOutputStream(tamperedZip).buffered()).use { zos ->
-      java.util.zip.ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
-        var entry = zis.nextEntry
-        while (entry != null) {
-          val bytes = zis.readBytes()
-          zos.putNextEntry(java.util.zip.ZipEntry(entry.name))
-          if (entry.name == BackupManager.ZIP_ENTRY_JSON) {
-            zos.write((String(bytes, StandardCharsets.UTF_8) + " ").toByteArray(StandardCharsets.UTF_8))
-          } else {
-            zos.write(bytes)
-          }
-          zos.closeEntry()
-          zis.closeEntry()
-          entry = zis.nextEntry
-        }
-      }
-    }
-    assertTrue(zipMgr.validateBackupZip(tamperedZip).isFailure)
-
-    // Modify live product then restore ZIP
-    repository.saveProduct(
-      existingId = prod.id,
-      code = "ZIP-01",
-      name = "Nombre Temporal",
-      description = "",
-      category = "Alimentos",
-      costPriceCents = 1_500L,
-      salePriceCents = 2_500L,
-      initialStock = 1.0,
-      minStock = 3.0,
-      imagePath = "",
-      performedBy = "admin",
-    ).getOrThrow()
-
-    zipMgr.restoreVerifiedZip(validPreview).getOrThrow()
-    val restoredProd = db.productDao().getById(prod.id)!!
-    assertEquals("Café Molido", restoredProd.name)
-    assertTrue(File(restoredProd.imagePath).exists())
-
-    // Legacy JSON backup still validates & works
-    val legacyJson = zipMgr.createBackupJson()
-    val legacyPreview = zipMgr.validateBackup(legacyJson).getOrThrow()
-    assertFalse(legacyPreview.isZip)
-    assertEquals(1, legacyPreview.productsCount)
-  }
-
-  @Test
   fun `ViewModel manages up to 8 simultaneous sale carts without mixing items`() = runBlocking {
     repository.setupBusinessAndAdmin("Tienda MultiCarrito", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
     val p1 = repository.saveProduct(null, "MC-1", "Agua", "", "Bebidas", 100L, 200L, 20.0, 2.0, performedBy = "admin").getOrThrow()
     val p2 = repository.saveProduct(null, "MC-2", "Pan", "", "Alimentos", 150L, 300L, 20.0, 2.0, performedBy = "admin").getOrThrow()
 
-    val vm = NexoViewModel(repository, backupManager, pdfGenerator, imageStore)
+    val vm = NexoViewModel(repository, pdfGenerator, imageStore)
     waitUntilAppState(vm) { it.products.size >= 2 }
     assertEquals(1, vm.saleCartTabs.value.size)
 
@@ -1686,7 +1319,7 @@ class NexoBusinessLogicTest {
     repository.setupBusinessAndAdmin("Tienda Scan", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
     repository.saveProduct(null, "EXIST-1", "Jugo Mango", "", "Bebidas", 100L, 200L, 5.0, 1.0, performedBy = "admin").getOrThrow()
 
-    val vm = NexoViewModel(repository, backupManager, pdfGenerator, imageStore)
+    val vm = NexoViewModel(repository, pdfGenerator, imageStore)
     waitUntilAppState(vm) { it.products.isNotEmpty() }
     vm.setCurrentRoute("finance")
 
@@ -1712,7 +1345,7 @@ class NexoBusinessLogicTest {
     repository.openShift(0L, "Apertura", "admin").getOrThrow()
     val p1 = repository.saveProduct(null, "TAB-1", "Café", "", "Bebidas", 100L, 200L, 20.0, 1.0, performedBy = "admin").getOrThrow()
 
-    val vm = NexoViewModel(repository, backupManager, pdfGenerator, imageStore)
+    val vm = NexoViewModel(repository, pdfGenerator, imageStore)
     waitUntilAppState(vm) { it.products.isNotEmpty() }
 
     assertEquals(listOf(1), vm.saleCartTabs.value.map { it.clientNumber })
@@ -2209,7 +1842,6 @@ class NexoBusinessLogicTest {
 
     val vm = NexoViewModel(
       repository = repository,
-      backupManager = backupManager,
       pdfGenerator = pdfGenerator,
       imageStore = imageStore,
     )
@@ -2314,7 +1946,7 @@ class NexoBusinessLogicTest {
     assertEquals(shId, exp.shiftId)
 
     // ViewModel blocks seller from closing shift or modifying settings
-    val vm = NexoViewModel(repository, backupManager, pdfGenerator, imageStore)
+    val vm = NexoViewModel(repository, pdfGenerator, imageStore)
     waitUntilAppState(vm) { it.isSeller }
     assertTrue(vm.appState.value.isSeller)
     var closeCalled = false
@@ -2335,7 +1967,7 @@ class NexoBusinessLogicTest {
 
     // Seller logs in and dismisses out-of-stock & low-stock alerts
     repository.login("carlos", "5555").getOrThrow()
-    repository.dismissAllAlerts(setOf(p1.id), setOf(p2.id), null, emptySet())
+    repository.dismissAllAlerts(setOf(p1.id), setOf(p2.id), emptySet())
     val sellerPrefs = repository.alertPrefsStateFlow.first()
     assertTrue(p1.id in sellerPrefs.dismissedOutOfStockIds)
     assertTrue(p2.id in sellerPrefs.dismissedLowStockAlertIds)
@@ -2465,19 +2097,6 @@ class NexoBusinessLogicTest {
     assertTrue(saveProdRes.isFailure)
     val createUserRes = repository.createSellerUser("Otro", "otro", "1111", callerUsername = seller.username)
     assertTrue(createUserRes.isFailure)
-
-    // Bounded ZIP validation rejects archives exceeding max entry threshold
-    val badZip = File(context.cacheDir, "too_many_entries_${System.currentTimeMillis()}.zip")
-    java.util.zip.ZipOutputStream(FileOutputStream(badZip)).use { zos ->
-      for (i in 0 until 505) {
-        zos.putNextEntry(java.util.zip.ZipEntry("e_$i.txt"))
-        zos.write(byteArrayOf(1))
-        zos.closeEntry()
-      }
-    }
-    val zipRes = backupManager.validateBackupZip(badZip)
-    assertTrue(zipRes.isFailure)
-    assertTrue(badZip.delete())
   }
 }
 

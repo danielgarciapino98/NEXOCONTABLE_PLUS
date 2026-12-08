@@ -34,13 +34,10 @@ data class AlertPrefsState(
   val dismissedOutOfStockIds: Set<Long> = emptySet(),
   val seenLowStockAlertIds: Set<Long> = emptySet(),
   val dismissedLowStockAlertIds: Set<Long> = emptySet(),
-  val seenLicenseTier: String? = null,
-  val dismissedLicenseTier: String? = null,
   val seenShiftAlertIds: Set<Long> = emptySet(),
   val dismissedShiftAlertIds: Set<Long> = emptySet(),
   val notifiedOutOfStockIds: Set<Long> = emptySet(),
   val notifiedLowStockIds: Set<Long> = emptySet(),
-  val notifiedLicenseTier: String? = null,
   val notifiedShiftAlertIds: Set<Long> = emptySet(),
 )
 
@@ -76,13 +73,10 @@ class SessionPreferences(private val context: Context) {
   private fun keyDismissedOutIds(u: String) = stringSetPreferencesKey("u_${u}_dismissed_out_of_stock_ids")
   private fun keySeenLowIds(u: String) = stringSetPreferencesKey("u_${u}_seen_low_stock_alert_ids")
   private fun keyDismissedLowIds(u: String) = stringSetPreferencesKey("u_${u}_dismissed_low_stock_alert_ids")
-  private fun keySeenLicTier(u: String) = stringPreferencesKey("u_${u}_seen_license_alert_tier")
-  private fun keyDismissedLicTier(u: String) = stringPreferencesKey("u_${u}_dismissed_license_alert_tier")
   private fun keySeenShiftIds(u: String) = stringSetPreferencesKey("u_${u}_seen_shift_alert_ids")
   private fun keyDismissedShiftIds(u: String) = stringSetPreferencesKey("u_${u}_dismissed_shift_alert_ids")
   private fun keyNotifiedOutIds(u: String) = stringSetPreferencesKey("u_${u}_notified_out_of_stock_ids")
   private fun keyNotifiedLowIds(u: String) = stringSetPreferencesKey("u_${u}_notified_low_stock_ids")
-  private fun keyNotifiedLicTier(u: String) = stringPreferencesKey("u_${u}_notified_license_alert_tier")
   private fun keyNotifiedShiftIds(u: String) = stringSetPreferencesKey("u_${u}_notified_shift_alert_ids")
 
   val alertedLowStockProductIds: Flow<Set<Long>> = context.nexoDataStore.data.map { prefs ->
@@ -104,13 +98,10 @@ class SessionPreferences(private val context: Context) {
       dismissedOutOfStockIds = prefs[keyDismissedOutIds(u)].orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
       seenLowStockAlertIds = prefs[keySeenLowIds(u)].orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
       dismissedLowStockAlertIds = prefs[keyDismissedLowIds(u)].orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
-      seenLicenseTier = prefs[keySeenLicTier(u)]?.takeIf { it.isNotBlank() },
-      dismissedLicenseTier = prefs[keyDismissedLicTier(u)]?.takeIf { it.isNotBlank() },
       seenShiftAlertIds = prefs[keySeenShiftIds(u)].orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
       dismissedShiftAlertIds = prefs[keyDismissedShiftIds(u)].orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
       notifiedOutOfStockIds = prefs[keyNotifiedOutIds(u)].orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
       notifiedLowStockIds = prefs[keyNotifiedLowIds(u)].orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
-      notifiedLicenseTier = prefs[keyNotifiedLicTier(u)]?.takeIf { it.isNotBlank() },
       notifiedShiftAlertIds = prefs[keyNotifiedShiftIds(u)].orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
     )
   }
@@ -130,7 +121,6 @@ class SessionPreferences(private val context: Context) {
   suspend fun markAlertsSeen(
     outIds: Set<Long>,
     lowIds: Set<Long>,
-    licenseTier: String?,
     shiftIds: Set<Long> = emptySet(),
   ) {
     context.nexoDataStore.edit { prefs ->
@@ -138,9 +128,6 @@ class SessionPreferences(private val context: Context) {
       prefs[keySeenOutIds(u)] = (prefs[keySeenOutIds(u)].orEmpty() + outIds.map { it.toString() }).toSet()
       prefs[keySeenLowIds(u)] = (prefs[keySeenLowIds(u)].orEmpty() + lowIds.map { it.toString() }).toSet()
       prefs[keySeenShiftIds(u)] = (prefs[keySeenShiftIds(u)].orEmpty() + shiftIds.map { it.toString() }).toSet()
-      if (!licenseTier.isNullOrBlank()) {
-        prefs[keySeenLicTier(u)] = licenseTier
-      }
     }
   }
 
@@ -162,14 +149,6 @@ class SessionPreferences(private val context: Context) {
     }
   }
 
-  suspend fun dismissLicenseAlert(licenseTier: String) {
-    context.nexoDataStore.edit { prefs ->
-      val u = userScope(prefs[keyLoggedInUser])
-      prefs[keySeenLicTier(u)] = licenseTier
-      prefs[keyDismissedLicTier(u)] = licenseTier
-    }
-  }
-
   suspend fun dismissShiftAlerts(shiftIds: Set<Long>) {
     if (shiftIds.isEmpty()) return
     context.nexoDataStore.edit { prefs ->
@@ -183,7 +162,6 @@ class SessionPreferences(private val context: Context) {
   suspend fun dismissAllAlerts(
     outIds: Set<Long>,
     lowIds: Set<Long>,
-    licenseTier: String?,
     shiftIds: Set<Long> = emptySet(),
   ) {
     context.nexoDataStore.edit { prefs ->
@@ -197,17 +175,12 @@ class SessionPreferences(private val context: Context) {
       prefs[keyDismissedLowIds(u)] = (prefs[keyDismissedLowIds(u)].orEmpty() + lowStrs).toSet()
       prefs[keySeenShiftIds(u)] = (prefs[keySeenShiftIds(u)].orEmpty() + shiftStrs).toSet()
       prefs[keyDismissedShiftIds(u)] = (prefs[keyDismissedShiftIds(u)].orEmpty() + shiftStrs).toSet()
-      if (!licenseTier.isNullOrBlank()) {
-        prefs[keySeenLicTier(u)] = licenseTier
-        prefs[keyDismissedLicTier(u)] = licenseTier
-      }
     }
   }
 
   suspend fun updateNotifiedAlertSnapshot(
     outIds: Set<Long>,
     lowIds: Set<Long>,
-    licenseTier: String?,
     shiftIds: Set<Long> = emptySet(),
   ) {
     context.nexoDataStore.edit { prefs ->
@@ -215,18 +188,12 @@ class SessionPreferences(private val context: Context) {
       prefs[keyNotifiedOutIds(u)] = outIds.map { it.toString() }.toSet()
       prefs[keyNotifiedLowIds(u)] = lowIds.map { it.toString() }.toSet()
       prefs[keyNotifiedShiftIds(u)] = shiftIds.map { it.toString() }.toSet()
-      if (licenseTier.isNullOrBlank()) {
-        prefs.remove(keyNotifiedLicTier(u))
-      } else {
-        prefs[keyNotifiedLicTier(u)] = licenseTier
-      }
     }
   }
 
   suspend fun pruneRecoveredAlertStates(
     activeOutIds: Set<Long>,
     activeLowIds: Set<Long>,
-    activeLicenseTier: String?,
     activeShiftIds: Set<Long> = emptySet(),
   ) {
     val activeOutStr = activeOutIds.map { it.toString() }.toSet()
@@ -243,11 +210,6 @@ class SessionPreferences(private val context: Context) {
       prefs[keySeenShiftIds(u)] = prefs[keySeenShiftIds(u)].orEmpty().intersect(activeShiftStr)
       prefs[keyDismissedShiftIds(u)] = prefs[keyDismissedShiftIds(u)].orEmpty().intersect(activeShiftStr)
       prefs[keyNotifiedShiftIds(u)] = prefs[keyNotifiedShiftIds(u)].orEmpty().intersect(activeShiftStr)
-      if (activeLicenseTier == null) {
-        prefs.remove(keySeenLicTier(u))
-        prefs.remove(keyDismissedLicTier(u))
-        prefs.remove(keyNotifiedLicTier(u))
-      }
     }
   }
 

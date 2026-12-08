@@ -3,11 +3,6 @@ package com.example.data.repository
 import androidx.room.withTransaction
 import com.example.core.DEFAULT_CUP_DENOMINATIONS
 import com.example.core.Formatters
-import com.example.core.LicenseCodeVault
-import com.example.core.LicenseContract
-import com.example.core.LicenseStatus
-import com.example.core.LicenseValidationResult
-import com.example.core.LicenseVerifier
 import com.example.core.PasswordHasher
 import com.example.core.evaluateShiftCuadre
 import com.example.data.local.AlertPrefsState
@@ -16,7 +11,6 @@ import com.example.data.local.CashAuditEntity
 import com.example.data.local.CashDenominationEntity
 import com.example.data.local.CashMovementEntity
 import com.example.data.local.CashMovementType
-import com.example.data.local.ConsumedLicenseTokenEntity
 import com.example.data.local.ExpenseCategory
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.InventoryAuditEntity
@@ -130,8 +124,6 @@ class BusinessRuleException(message: String) : IllegalStateException(message)
 class NexoRepository(
   private val db: NexoDatabase,
   private val sessionPreferences: SessionPreferences,
-  private val licenseVerifier: LicenseVerifier = LicenseVerifier(),
-  private val licenseVault: LicenseCodeVault? = null,
 ) {
   private val configDao = db.businessConfigDao()
   private val userDao = db.userAccountDao()
@@ -145,7 +137,6 @@ class NexoRepository(
   private val denominationDao = db.cashDenominationDao()
   private val cashAuditDao = db.cashAuditDao()
   private val invAuditDao = db.inventoryAuditDao()
-  private val consumedTokenDao = db.consumedLicenseTokenDao()
   private val workShiftDao = db.workShiftDao()
 
   val businessConfigFlow: Flow<BusinessConfigEntity?> = configDao.observeConfig()
@@ -176,7 +167,6 @@ class NexoRepository(
   suspend fun syncObservedTime() {
     val now = System.currentTimeMillis()
     sessionPreferences.recordObservedTimestamp(now)
-    licenseVault?.recordObservedTime(now)
     val cfg = configDao.getConfig()
     if (cfg != null && now > cfg.maxSeenTimestampMs) {
       configDao.upsertConfig(cfg.copy(maxSeenTimestampMs = now))
@@ -205,7 +195,6 @@ class NexoRepository(
   }
 
   suspend fun openShift(openingCashCents: Long, notes: String, username: String): Result<Long> = runCatching {
-    ensureWriteLicenseAllowed()
     if (openingCashCents < 0L) throw BusinessRuleException("El efectivo inicial no puede ser negativo.")
     if (workShiftDao.getActive() != null) throw BusinessRuleException("Ya hay un turno abierto. Ciérralo antes de abrir otro.")
     val now = System.currentTimeMillis()
@@ -231,7 +220,6 @@ class NexoRepository(
     reportedTransferCents: Long = 0L,
     stockAdjustments: List<ShiftStockAdjustment> = emptyList(),
   ): Result<Long> = runCatching {
-    ensureWriteLicenseAllowed()
     requireAdminCaller(username)
     val shift = workShiftDao.getById(shiftId) ?: throw BusinessRuleException("Turno no encontrado.")
     if (shift.closedAt != null) throw BusinessRuleException("El turno ya está cerrado.")
@@ -456,7 +444,6 @@ class NexoRepository(
   }
 
   suspend fun reopenLastShift(shiftId: Long, performedBy: String): Result<Long> = runCatching {
-    ensureWriteLicenseAllowed()
     requireAdminCaller(performedBy)
     if (workShiftDao.getActive() != null) {
       throw BusinessRuleException("Ya hay un turno abierto. Ciérralo antes de reabrir el anterior.")
@@ -546,9 +533,8 @@ class NexoRepository(
   suspend fun markAlertsSeen(
     outIds: Set<Long>,
     lowIds: Set<Long>,
-    licenseTier: String?,
     shiftIds: Set<Long> = emptySet(),
-  ) = sessionPreferences.markAlertsSeen(outIds, lowIds, licenseTier, shiftIds)
+  ) = sessionPreferences.markAlertsSeen(outIds, lowIds, shiftIds)
 
   suspend fun dismissOutOfStockAlerts(outIds: Set<Long>) =
     sessionPreferences.dismissOutOfStockAlerts(outIds)
@@ -556,32 +542,26 @@ class NexoRepository(
   suspend fun dismissLowStockAlerts(lowIds: Set<Long>) =
     sessionPreferences.dismissLowStockAlerts(lowIds)
 
-  suspend fun dismissLicenseAlert(licenseTier: String) =
-    sessionPreferences.dismissLicenseAlert(licenseTier)
-
   suspend fun dismissShiftAlerts(shiftIds: Set<Long>) =
     sessionPreferences.dismissShiftAlerts(shiftIds)
 
   suspend fun dismissAllAlerts(
     outIds: Set<Long>,
     lowIds: Set<Long>,
-    licenseTier: String?,
     shiftIds: Set<Long> = emptySet(),
-  ) = sessionPreferences.dismissAllAlerts(outIds, lowIds, licenseTier, shiftIds)
+  ) = sessionPreferences.dismissAllAlerts(outIds, lowIds, shiftIds)
 
   suspend fun updateNotifiedAlertSnapshot(
     outIds: Set<Long>,
     lowIds: Set<Long>,
-    licenseTier: String?,
     shiftIds: Set<Long> = emptySet(),
-  ) = sessionPreferences.updateNotifiedAlertSnapshot(outIds, lowIds, licenseTier, shiftIds)
+  ) = sessionPreferences.updateNotifiedAlertSnapshot(outIds, lowIds, shiftIds)
 
   suspend fun pruneRecoveredAlertStates(
     activeOutIds: Set<Long>,
     activeLowIds: Set<Long>,
-    activeLicenseTier: String?,
     activeShiftIds: Set<Long> = emptySet(),
-  ) = sessionPreferences.pruneRecoveredAlertStates(activeOutIds, activeLowIds, activeLicenseTier, activeShiftIds)
+  ) = sessionPreferences.pruneRecoveredAlertStates(activeOutIds, activeLowIds, activeShiftIds)
 
   suspend fun getPurchaseWithItems(id: Long): PurchaseWithItems? = purchaseDao.getPurchaseWithItems(id)
 
@@ -842,109 +822,6 @@ class NexoRepository(
     }
   }
 
-  private suspend fun ensureWriteLicenseAllowed() {
-    val config = configDao.getConfig() ?: throw BusinessRuleException("Negocio no configurado.")
-    val now = System.currentTimeMillis()
-    val prefMax = sessionPreferences.getMaxObservedTimestamp()
-    val effectiveNow = maxOf(now, prefMax, config.maxSeenTimestampMs)
-    if (effectiveNow > prefMax) {
-      sessionPreferences.recordObservedTimestamp(effectiveNow)
-    }
-    if (effectiveNow > config.maxSeenTimestampMs) {
-      configDao.upsertConfig(config.copy(maxSeenTimestampMs = effectiveNow))
-    }
-    val status = evaluateLicense(config, now, prefMax)
-    if (!status.canWrite) {
-      throw BusinessRuleException("Licencia vencida. Renueva tu licencia en Gestión > Licencia para registrar nuevas operaciones. Tus datos y exportación siguen disponibles.")
-    }
-  }
-
-  fun evaluateLicense(
-    config: BusinessConfigEntity?,
-    nowMs: Long = System.currentTimeMillis(),
-    maxObservedPrefMs: Long = 0L,
-  ): LicenseStatus {
-    if (licenseVault != null) {
-      return licenseVault.asLicenseStatus(
-        nowMs = nowMs,
-        businessName = config?.businessName.orEmpty(),
-        deviceId = config?.installationId.orEmpty(),
-      )
-    }
-    if (config == null) {
-      return LicenseStatus.Trial(nowMs, nowMs + LicenseContract.TRIAL_DURATION_MS, LicenseContract.TRIAL_DURATION_DAYS.toInt())
-    }
-    return licenseVerifier.evaluateCurrentStatus(
-      activeToken = config.activeLicenseToken,
-      licenseActivatedAt = config.licenseActivatedAt,
-      trialStartedAt = config.trialStartedAt,
-      currentDeviceId = config.installationId,
-      nowMs = nowMs,
-      licenseEffectiveExpiresAt = config.licenseEffectiveExpiresAt,
-      maxSeenTimestampMs = maxOf(config.maxSeenTimestampMs, maxObservedPrefMs),
-    )
-  }
-
-  suspend fun activateLicense(rawToken: String): Result<LicenseStatus.Active> = runCatching {
-    val config = configDao.getConfig() ?: throw BusinessRuleException("Negocio no configurado.")
-    val trimmedToken = rawToken.trim()
-    val tokenHash = LicenseContract.sha256Token(trimmedToken)
-    if (consumedTokenDao.findByHash(tokenHash) != null) {
-      throw BusinessRuleException("Este código de licencia ya fue activado anteriormente en este dispositivo.")
-    }
-    val systemNow = System.currentTimeMillis()
-    val prefMax = sessionPreferences.getMaxObservedTimestamp()
-    val effectiveNow = maxOf(systemNow, prefMax, config.maxSeenTimestampMs)
-
-    when (val result = licenseVerifier.verifyToken(trimmedToken, config.installationId, effectiveNow)) {
-      is LicenseValidationResult.Invalid -> throw BusinessRuleException(result.reason)
-      is LicenseValidationResult.Valid -> {
-        if (consumedTokenDao.findByLicenseId(result.payload.licenseId) != null) {
-          throw BusinessRuleException("La licencia ${result.payload.licenseId} ya fue utilizada en esta instalación.")
-        }
-        val currentStatus = evaluateLicense(config, effectiveNow, prefMax)
-        val currentActiveExpiresAt = (currentStatus as? LicenseStatus.Active)?.payload?.expiresAt
-        val effectiveExpiresAt = licenseVerifier.computeActivationExpiration(
-          payload = result.payload,
-          nowMs = effectiveNow,
-          currentActiveExpiresAt = currentActiveExpiresAt,
-        )
-        val updatedConfig = config.copy(
-          activeLicenseToken = trimmedToken,
-          licenseActivatedAt = effectiveNow,
-          licenseEffectiveExpiresAt = effectiveExpiresAt,
-          maxSeenTimestampMs = effectiveNow,
-          updatedAt = effectiveNow,
-        )
-        db.withTransaction {
-          consumedTokenDao.insert(
-            ConsumedLicenseTokenEntity(
-              tokenHash = tokenHash,
-              licenseId = result.payload.licenseId,
-              activatedAt = effectiveNow,
-            )
-          )
-          configDao.upsertConfig(updatedConfig)
-        }
-        sessionPreferences.recordObservedTimestamp(effectiveNow)
-        val status = evaluateLicense(updatedConfig, effectiveNow, effectiveNow)
-        status as? LicenseStatus.Active
-          ?: throw BusinessRuleException("No se pudo activar la licencia.")
-      }
-    }
-  }
-
-  /** Activa un código de la reserva local por número de línea. Nunca expone el código. */
-  suspend fun activateLicenseCode(number: Int, pastedCode: String): Result<Long> = runCatching {
-    val vault = licenseVault ?: throw BusinessRuleException("La reserva de códigos no está disponible.")
-    vault.activatePastedCode(number, pastedCode).getOrElse { throw BusinessRuleException(it.message ?: "No se pudo activar el código.") }
-  }
-
-  suspend fun requestLicenseCode(): Result<Int> = runCatching {
-    val vault = licenseVault ?: throw BusinessRuleException("La reserva de códigos no está disponible.")
-    vault.requestNextCode().getOrElse { throw BusinessRuleException(it.message ?: "No se pudo solicitar un código.") }
-  }
-
   suspend fun saveProduct(
     existingId: Long?,
     code: String,
@@ -959,7 +836,6 @@ class NexoRepository(
     imagePath: String? = null,
     keepExistingImageWhenNull: Boolean = true,
   ): Result<ProductEntity> = runCatching {
-    ensureWriteLicenseAllowed()
     requireAdminCaller(performedBy)
     val cleanCode = code.trim().uppercase()
     val cleanName = name.trim()
@@ -1054,7 +930,6 @@ class NexoRepository(
     active: Boolean,
     callerUsername: String? = null,
   ): Result<Unit> = runCatching {
-    ensureWriteLicenseAllowed()
     requireAdminCaller(callerUsername)
     val now = System.currentTimeMillis()
     db.withTransaction {
@@ -1084,7 +959,6 @@ class NexoRepository(
     newName: String,
     callerUsername: String? = null,
   ): Result<Unit> = runCatching {
-    ensureWriteLicenseAllowed()
     requireAdminCaller(callerUsername)
     val cleanOld = oldName.trim()
     val cleanNew = newName.trim()
@@ -1099,7 +973,6 @@ class NexoRepository(
   }
 
   suspend fun removeCategory(name: String, callerUsername: String? = null): Result<Unit> = runCatching {
-    ensureWriteLicenseAllowed()
     requireAdminCaller(callerUsername)
     val clean = name.trim()
     if (clean.equals("General", ignoreCase = true)) {
@@ -1116,7 +989,6 @@ class NexoRepository(
     newSalePriceCents: Long,
     callerUsername: String? = null,
   ): Result<ProductEntity> = runCatching {
-    ensureWriteLicenseAllowed()
     requireAdminCaller(callerUsername)
     if (newSalePriceCents < 0L) throw BusinessRuleException("El precio de venta no puede ser negativo.")
     db.withTransaction {
@@ -1140,7 +1012,6 @@ class NexoRepository(
     referenceId: Long? = null,
     newSalePriceCents: Long? = null,
   ): Result<Unit> = runCatching {
-    ensureWriteLicenseAllowed()
     requireAdminCaller(performedBy)
     ensureShiftOpen()
     if (quantity <= 0.0 && type != MovementType.ADJUSTMENT) {
@@ -1239,7 +1110,6 @@ class NexoRepository(
     paymentAccountId: Long? = null,
     clientOperationId: String = UUID.randomUUID().toString(),
   ): Result<SaleWithItems> = runCatching {
-    ensureWriteLicenseAllowed()
     ensureShiftOpen()
     if (lines.isEmpty()) throw BusinessRuleException("Agrega al menos un producto a la venta.")
     if (discountCents < 0L) throw BusinessRuleException("El descuento no puede ser negativo.")
@@ -1377,7 +1247,6 @@ class NexoRepository(
     reason: String,
     performedBy: String,
   ): Result<SaleWithItems> = runCatching {
-    ensureWriteLicenseAllowed()
     ensureShiftOpen()
     if (refundMethod != PaymentMethod.CASH &&
       refundMethod != PaymentMethod.TRANSFER &&
@@ -1577,7 +1446,6 @@ class NexoRepository(
     performedBy: String,
     clientOperationId: String = UUID.randomUUID().toString(),
   ): Result<Long> = runCatching {
-    ensureWriteLicenseAllowed()
     requireAdminCaller(performedBy)
     if (paymentMethod != PaymentMethod.CASH && paymentMethod != PaymentMethod.TRANSFER && paymentMethod != PaymentMethod.OWNER) {
       throw BusinessRuleException("Las entradas de inventario solo permiten Efectivo, Transferencia o Capital+.")
@@ -1733,7 +1601,6 @@ class NexoRepository(
   }
 
   suspend fun markPurchaseAsPaid(purchaseId: Long, paymentMethod: PaymentMethod, performedBy: String): Result<Unit> = runCatching {
-    ensureWriteLicenseAllowed()
     requireAdminCaller(performedBy)
     ensureShiftOpen()
     if (paymentMethod != PaymentMethod.CASH && paymentMethod != PaymentMethod.TRANSFER && paymentMethod != PaymentMethod.OWNER) {
@@ -1773,7 +1640,6 @@ class NexoRepository(
     performedBy: String,
     clientOperationId: String = UUID.randomUUID().toString(),
   ): Result<Long> = runCatching {
-    ensureWriteLicenseAllowed()
     ensureShiftOpen()
     if (paymentMethod != PaymentMethod.CASH && paymentMethod != PaymentMethod.TRANSFER) {
       throw BusinessRuleException("Los gastos solo pueden pagarse en efectivo o transferencia.")
@@ -1858,7 +1724,6 @@ class NexoRepository(
     notes: String,
     callerUsername: String,
   ): Result<ExpenseEntity> = runCatching {
-    ensureWriteLicenseAllowed()
     if (paymentMethod != PaymentMethod.CASH && paymentMethod != PaymentMethod.TRANSFER) {
       throw BusinessRuleException("Los gastos solo pueden pagarse en efectivo o transferencia.")
     }
@@ -1914,7 +1779,6 @@ class NexoRepository(
     expenseId: Long,
     callerUsername: String,
   ): Result<Unit> = runCatching {
-    ensureWriteLicenseAllowed()
     db.withTransaction {
       val existing = expenseDao.getById(expenseId)
         ?: throw BusinessRuleException("Gasto no encontrado.")
@@ -1931,7 +1795,6 @@ class NexoRepository(
     performedBy: String,
     paymentMethod: PaymentMethod = PaymentMethod.CASH,
   ): Result<Unit> = runCatching {
-    ensureWriteLicenseAllowed()
     requireAdminCaller(performedBy)
     ensureShiftOpen()
     if (paymentMethod == PaymentMethod.CREDIT) {
@@ -1960,7 +1823,6 @@ class NexoRepository(
   }
 
   suspend fun setOpeningCashBalance(newBalanceCents: Long, performedBy: String): Result<Unit> = runCatching {
-    ensureWriteLicenseAllowed()
     requireAdminCaller(performedBy)
     if (newBalanceCents < 0L) throw BusinessRuleException("El saldo inicial no puede ser negativo.")
     val now = System.currentTimeMillis()
@@ -2120,7 +1982,6 @@ class NexoRepository(
     isCoin: Boolean,
     callerUsername: String? = null,
   ): Result<Unit> = runCatching {
-    ensureWriteLicenseAllowed()
     requireAdminCaller(callerUsername)
     if (valueCents <= 0L) throw BusinessRuleException("El valor nominal debe ser mayor a cero.")
     val cleanCode = currencyCode.trim().uppercase().ifEmpty { "CUP" }
@@ -2142,7 +2003,6 @@ class NexoRepository(
   }
 
   suspend fun deleteCashDenomination(id: Long, callerUsername: String? = null): Result<Unit> = runCatching {
-    ensureWriteLicenseAllowed()
     requireAdminCaller(callerUsername)
     denominationDao.deleteById(id)
   }
@@ -2154,7 +2014,6 @@ class NexoRepository(
     notes: String,
     performedBy: String,
   ): Result<Long> = runCatching {
-    ensureWriteLicenseAllowed()
     requireAdminCaller(performedBy)
     if (countedCashCents < 0L) throw BusinessRuleException("El monto contado no puede ser negativo.")
     val now = System.currentTimeMillis()
@@ -2229,7 +2088,6 @@ class NexoRepository(
     notes: String,
     performedBy: String,
   ): Result<Long> = runCatching {
-    ensureWriteLicenseAllowed()
     requireAdminCaller(performedBy)
     if (lines.isEmpty()) throw BusinessRuleException("No hay productos para auditar.")
     val now = System.currentTimeMillis()
@@ -2325,7 +2183,6 @@ class NexoRepository(
     keepExistingQrWhenNull: Boolean = true,
     callerUsername: String? = null,
   ): Result<PaymentAccountEntity> = runCatching {
-    ensureWriteLicenseAllowed()
     requireAdminCaller(callerUsername)
     val cleanHolder = holderName.trim()
     val cleanBank = bankName.trim()
@@ -2379,7 +2236,6 @@ class NexoRepository(
   }
 
   suspend fun deletePaymentAccount(id: Long, callerUsername: String? = null): Result<Unit> = runCatching {
-    ensureWriteLicenseAllowed()
     requireAdminCaller(callerUsername)
     paymentAccountDao.deleteById(id)
   }

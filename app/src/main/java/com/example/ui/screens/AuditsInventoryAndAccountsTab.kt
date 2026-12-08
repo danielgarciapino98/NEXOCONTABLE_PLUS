@@ -81,7 +81,7 @@ fun InventoryAuditTab(
 ) {
   val nexo = LocalNexoColors.current
   val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
-  val canWrite = state.licenseStatus.canWrite
+  val canWrite = true
 
   val baseDraft = remember(state.products, state.movements) {
     onBuildDraft().distinctBy { it.productId }
@@ -296,7 +296,7 @@ fun PaymentAccountsTab(
   onDeletePaymentAccount: (Long) -> Unit,
 ) {
   val nexo = LocalNexoColors.current
-  val canWrite = state.licenseStatus.canWrite
+  val canWrite = true
   var editingAccount by remember { mutableStateOf<PaymentAccountEntity?>(null) }
   var pendingDeleteAccount by remember { mutableStateOf<Long?>(null) }
   var showCreateDialog by remember { mutableStateOf(false) }

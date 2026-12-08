@@ -13,12 +13,10 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.core.AppUpdateManager
 import com.example.core.AppUpdateUiState
 import com.example.core.DownloadStreamResult
-import com.example.core.LicenseVerifier
 import com.example.core.LocalImageStore
 import com.example.core.RemoteApkRelease
 import com.example.core.UpdateFeedClient
 import com.example.core.UpdateFeedFetchResult
-import com.example.data.backup.BackupManager
 import com.example.data.local.NexoDatabase
 import com.example.data.local.SessionPreferences
 import com.example.data.pdf.PdfGenerator
@@ -59,7 +57,7 @@ class AppUpdateTest {
     db = Room.inMemoryDatabaseBuilder(context, NexoDatabase::class.java)
       .allowMainThreadQueries()
       .build()
-    repository = NexoRepository(db, SessionPreferences(context), LicenseVerifier())
+    repository = NexoRepository(db, SessionPreferences(context))
   }
 
   @After
@@ -344,7 +342,6 @@ class AppUpdateTest {
     )
     val vm = NexoViewModel(
       repository = repository,
-      backupManager = BackupManager(db, LocalImageStore(context)),
       pdfGenerator = PdfGenerator(context),
       imageStore = LocalImageStore(context),
       appUpdateManager = fakeManager,

@@ -174,7 +174,7 @@ fun InventoryScreen(
   val nexo = LocalNexoColors.current
   val sym = state.config?.currencySymbol ?: "CUP "
   val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
-  val canWrite = if (state.isServerMode) state.canManageCatalog else state.licenseStatus.canWrite
+  val canWrite = if (state.isServerMode) state.canManageCatalog else true
   val context = LocalContext.current
   val saveAvailablePdfLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("application/pdf"),

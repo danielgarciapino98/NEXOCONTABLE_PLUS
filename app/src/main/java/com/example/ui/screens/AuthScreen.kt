@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Visibility
@@ -35,15 +34,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -60,12 +54,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import com.example.core.Formatters
-import com.example.core.SUPPORTED_CURRENCIES
 import com.example.data.remote.DiscoveredLanServer
 import com.example.ui.AuthGateState
 import com.example.ui.components.BarcodeScannerDialog
@@ -74,20 +65,10 @@ import com.example.ui.theme.LocalNexoColors
 import com.example.ui.theme.MediumBlue
 import com.example.ui.theme.NavyDark
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AuthScreen(
   authState: AuthGateState,
   isBusy: Boolean,
-  onSetupBusiness: (
-    businessName: String,
-    ownerName: String,
-    username: String,
-    password: String,
-    currencyCode: String,
-    currencySymbol: String,
-    initialCashCents: Long,
-  ) -> Unit,
   onLogin: (username: String, password: String) -> Unit,
   isScanningLan: Boolean = false,
   discoveredServers: List<DiscoveredLanServer> = emptyList(),
@@ -271,166 +252,6 @@ fun AuthScreen(
               }
             }
 
-            AuthGateState.NeedsSetup -> {
-              var businessName by remember { mutableStateOf("") }
-              var ownerName by remember { mutableStateOf("") }
-              var username by remember { mutableStateOf("admin") }
-              var password by remember { mutableStateOf("") }
-              var confirmPassword by remember { mutableStateOf("") }
-              var initialCash by remember { mutableStateOf("0.00") }
-              var showPassword by remember { mutableStateOf(false) }
-              var selectedCurrency by remember { mutableStateOf(SUPPORTED_CURRENCIES.first()) }
-              var currencyExpanded by remember { mutableStateOf(false) }
-              var localError by remember { mutableStateOf<String?>(null) }
-
-              Text(
-                text = "Configuración Inicial del Negocio",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-              )
-              Text(
-                text = "Todos tus datos se guardarán en este dispositivo. Puedes conectarte a un servidor PC cuando quieras.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-
-              OutlinedTextField(
-                value = businessName,
-                onValueChange = { businessName = it; localError = null },
-                label = { Text("Nombre del negocio") },
-                leadingIcon = { Icon(Icons.Outlined.Storefront, contentDescription = null) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("setup_business_name"),
-              )
-
-              OutlinedTextField(
-                value = ownerName,
-                onValueChange = { ownerName = it; localError = null },
-                label = { Text("Nombre del propietario / administrador") },
-                leadingIcon = { Icon(Icons.Outlined.Person, contentDescription = null) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("setup_owner_name"),
-              )
-
-              OutlinedTextField(
-                value = username,
-                onValueChange = { username = it; localError = null },
-                label = { Text("Usuario administrador") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("setup_username"),
-              )
-
-              Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ExposedDropdownMenuBox(
-                  expanded = currencyExpanded,
-                  onExpandedChange = { currencyExpanded = !currencyExpanded },
-                  modifier = Modifier.weight(1.35f),
-                ) {
-                  OutlinedTextField(
-                    value = selectedCurrency.label,
-                    onValueChange = {},
-                    readOnly = true,
-                    label = { Text("Moneda") },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = currencyExpanded) },
-                    modifier = Modifier
-                      .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                      .fillMaxWidth(),
-                  )
-                  ExposedDropdownMenu(
-                    expanded = currencyExpanded,
-                    onDismissRequest = { currencyExpanded = false },
-                  ) {
-                    SUPPORTED_CURRENCIES.forEach { option ->
-                      DropdownMenuItem(
-                        text = { Text(option.label) },
-                        onClick = {
-                          selectedCurrency = option
-                          currencyExpanded = false
-                        },
-                      )
-                    }
-                  }
-                }
-
-                OutlinedTextField(
-                  value = initialCash,
-                  onValueChange = { initialCash = it; localError = null },
-                  label = { Text("Caja inicial") },
-                  prefix = { Text(selectedCurrency.symbol) },
-                  keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                  singleLine = true,
-                  modifier = Modifier.weight(1f).testTag("setup_initial_cash"),
-                )
-              }
-
-              OutlinedTextField(
-                value = password,
-                onValueChange = { password = it; localError = null },
-                label = { Text("Contraseña o PIN (mín. 4 caracteres)") },
-                leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
-                trailingIcon = {
-                  IconButton(onClick = { showPassword = !showPassword }) {
-                    Icon(
-                      if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                      contentDescription = "Mostrar contraseña",
-                    )
-                  }
-                },
-                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("setup_password"),
-              )
-
-              OutlinedTextField(
-                value = confirmPassword,
-                onValueChange = { confirmPassword = it; localError = null },
-                label = { Text("Confirmar contraseña o PIN") },
-                leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
-                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("setup_confirm_password"),
-              )
-
-              if (localError != null) {
-                Text(
-                  text = localError!!,
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.error,
-                )
-              }
-
-              Button(
-                onClick = {
-                  val cashCents = Formatters.parseMoneyToCents(initialCash)
-                  when {
-                    businessName.isBlank() -> localError = "Ingresa el nombre del negocio."
-                    ownerName.isBlank() -> localError = "Ingresa el propietario."
-                    username.trim().length < 3 -> localError = "Usuario mínimo de 3 caracteres."
-                    password.length < 4 -> localError = "Contraseña o PIN mínimo de 4 caracteres."
-                    password != confirmPassword -> localError = "Las contraseñas no coinciden."
-                    cashCents == null || cashCents < 0L -> localError = "Saldo inicial de caja inválido."
-                    else -> onSetupBusiness(
-                      businessName,
-                      ownerName,
-                      username,
-                      password,
-                      selectedCurrency.code,
-                      selectedCurrency.symbol,
-                      cashCents,
-                    )
-                  }
-                },
-                enabled = !isBusy,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .height(50.dp)
-                  .testTag("setup_submit_button"),
-              ) {
-                Text("Crear negocio y acceder")
-              }
-            }
-
             is AuthGateState.NeedsLogin -> {
               var username by remember(authState.usernameHint) { mutableStateOf(authState.usernameHint) }
               var password by remember { mutableStateOf("") }
@@ -471,7 +292,7 @@ fun AuthScreen(
               }
 
               Text(
-                text = if (authState.isServerLogin) "Inicio de Sesión en Red" else "Inicio de Sesión Local",
+                text = "Iniciar Sesión",
                 style = MaterialTheme.typography.titleLarge,
               )
 
@@ -555,16 +376,8 @@ fun AuthScreen(
               modifier = Modifier.size(16.dp),
             )
             Spacer(Modifier.width(6.dp))
-            val footerBadge = if (
-              authState is AuthGateState.NeedsServerPairing ||
-              (authState as? AuthGateState.NeedsLogin)?.isServerLogin == true
-            ) {
-              "Sincronización LAN • Sesiones por usuario y rol"
-            } else {
-              "100% sin conexión • Cifrado PBKDF2 local"
-            }
             Text(
-              text = footerBadge,
+              text = "Sincronización LAN • Sesiones por usuario y rol",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

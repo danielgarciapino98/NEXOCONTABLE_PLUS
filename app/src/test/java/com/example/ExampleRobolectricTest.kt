@@ -54,11 +54,22 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `setup business navigates to dashboard, tabs, and audits screens`() {
+  fun `authenticated owner navigates to dashboard, tabs, management, and audits screens`() {
     val app = ApplicationProvider.getApplicationContext<NexoApplication>()
+    runBlocking {
+      app.container.repository.setupBusinessAndAdmin(
+        businessName = "Tienda Central",
+        ownerName = "Laura Gómez",
+        username = "admin",
+        password = "1234",
+        currencyCode = "CUP",
+        currencySymbol = "CUP ",
+        initialCashCents = 0L,
+      ).getOrThrow()
+      app.container.repository.login("admin", "1234").getOrThrow()
+    }
     val viewModel = com.example.ui.NexoViewModel(
       repository = app.container.repository,
-      backupManager = app.container.backupManager,
       pdfGenerator = app.container.pdfGenerator,
       imageStore = app.container.imageStore,
     )
@@ -68,18 +79,6 @@ class ExampleRobolectricTest {
         NexoContableRoot(viewModel = viewModel)
       }
     }
-
-    composeTestRule.waitUntil(timeoutMillis = 5_000) {
-      composeTestRule.onAllNodesWithTag("setup_business_name").fetchSemanticsNodes().isNotEmpty()
-    }
-    composeTestRule.waitForIdle()
-
-    // Complete initial local setup
-    composeTestRule.onNodeWithTag("setup_business_name").performScrollTo().performTextInput("Tienda Central")
-    composeTestRule.onNodeWithTag("setup_owner_name").performScrollTo().performTextInput("Laura GÃ³mez")
-    composeTestRule.onNodeWithTag("setup_password").performScrollTo().performTextInput("1234")
-    composeTestRule.onNodeWithTag("setup_confirm_password").performScrollTo().performTextInput("1234")
-    composeTestRule.onNodeWithTag("setup_submit_button").performScrollTo().performClick()
 
     composeTestRule.waitUntil(timeoutMillis = 10_000) {
       composeTestRule.onAllNodesWithTag("nav_sales").fetchSemanticsNodes().isNotEmpty()
@@ -101,7 +100,7 @@ class ExampleRobolectricTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("finance_unified_list").assertIsDisplayed()
 
-    // Scroll to clickable Cuentas bancarias y QR button -> Navigate to Audits (Cuadre de Caja / Cuadre de Inventario / Cuentas QR)
+    // Scroll to clickable Cuentas bancarias y QR button -> Navigate to Audits (Cuentas QR)
     composeTestRule.onNodeWithTag("finance_unified_list")
       .performScrollToNode(hasTestTag("finance_open_audits_button"))
     composeTestRule.waitForIdle()
@@ -118,14 +117,14 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("audits_back_button").performClick()
     composeTestRule.waitForIdle()
 
-    // Navigate to Management -> Settings & License
+    // Navigate to Management -> Reports, Settings & Users
     composeTestRule.onNodeWithTag("nav_management").performClick()
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("mgmt_tab_backup").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("mgmt_tab_license").performClick()
+    composeTestRule.onNodeWithTag("mgmt_tab_reports").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("mgmt_tab_settings").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("mgmt_tab_users").performClick()
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("mgmt_license_list").performScrollToNode(hasTestTag("request_license_code_button"))
-    composeTestRule.onNodeWithTag("request_license_code_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("users_new_seller_button").assertIsDisplayed()
   }
 
   @Test
@@ -161,7 +160,6 @@ class ExampleRobolectricTest {
 
     val viewModel = com.example.ui.NexoViewModel(
       repository = app.container.repository,
-      backupManager = app.container.backupManager,
       pdfGenerator = app.container.pdfGenerator,
       imageStore = app.container.imageStore,
     )
@@ -262,7 +260,6 @@ class ExampleRobolectricTest {
 
     val viewModel = com.example.ui.NexoViewModel(
       repository = app.container.repository,
-      backupManager = app.container.backupManager,
       pdfGenerator = app.container.pdfGenerator,
       imageStore = app.container.imageStore,
     )
@@ -321,7 +318,6 @@ class ExampleRobolectricTest {
 
     val viewModel = com.example.ui.NexoViewModel(
       repository = app.container.repository,
-      backupManager = app.container.backupManager,
       pdfGenerator = app.container.pdfGenerator,
       imageStore = app.container.imageStore,
     )
@@ -391,7 +387,6 @@ class ExampleRobolectricTest {
 
     val viewModel = com.example.ui.NexoViewModel(
       repository = app.container.repository,
-      backupManager = app.container.backupManager,
       pdfGenerator = app.container.pdfGenerator,
       imageStore = app.container.imageStore,
     )
@@ -454,7 +449,6 @@ class ExampleRobolectricTest {
 
     val viewModel = com.example.ui.NexoViewModel(
       repository = app.container.repository,
-      backupManager = app.container.backupManager,
       pdfGenerator = app.container.pdfGenerator,
       imageStore = app.container.imageStore,
     )
@@ -468,7 +462,6 @@ class ExampleRobolectricTest {
     composeTestRule.waitUntil(timeoutMillis = 10_000) {
       composeTestRule.onAllNodesWithTag("dashboard_alerts_badge", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
     }
-    composeTestRule.onNodeWithTag("dashboard_license_pill").assertIsDisplayed()
 
     // Opening bell marks alerts as seen and clears badge upon closing
     composeTestRule.onNodeWithTag("dashboard_alerts_bell").performClick()
@@ -536,7 +529,6 @@ class ExampleRobolectricTest {
 
     val viewModel = com.example.ui.NexoViewModel(
       repository = app.container.repository,
-      backupManager = app.container.backupManager,
       pdfGenerator = app.container.pdfGenerator,
       imageStore = app.container.imageStore,
     )
@@ -558,7 +550,6 @@ class ExampleRobolectricTest {
     assertTrue(composeTestRule.onAllNodesWithTag("nav_inventory").fetchSemanticsNodes().isEmpty())
     assertTrue(composeTestRule.onAllNodesWithTag("nav_management").fetchSemanticsNodes().isEmpty())
     assertTrue(composeTestRule.onAllNodesWithTag("dashboard_close_shift_button").fetchSemanticsNodes().isEmpty())
-    assertTrue(composeTestRule.onAllNodesWithTag("dashboard_license_pill").fetchSemanticsNodes().isEmpty())
     assertTrue(composeTestRule.onAllNodesWithTag("dashboard_reports_button").fetchSemanticsNodes().isEmpty())
 
     // Navigate to Sales -> add item -> checkout -> discount requires Admin PIN
@@ -629,7 +620,6 @@ class ExampleRobolectricTest {
 
     val viewModel = com.example.ui.NexoViewModel(
       repository = app.container.repository,
-      backupManager = app.container.backupManager,
       pdfGenerator = app.container.pdfGenerator,
       imageStore = app.container.imageStore,
     )

@@ -12,16 +12,11 @@ import com.example.core.AppUpdateManager
 import com.example.core.AppUpdateUiState
 import com.example.core.DashboardPeriod
 import com.example.core.Formatters
-import com.example.core.LicenseCodeVault
-import com.example.core.LicenseReserveState
-import com.example.core.LicenseStatus
 import com.example.core.NexoNotificationHelper
 import com.example.core.PartialCutDraft
 import com.example.core.ServerUiLabels
 import com.example.core.TicketPrinter
 import com.example.core.LocalImageStore
-import com.example.data.backup.BackupManager
-import com.example.data.backup.BackupPreview
 import com.example.data.local.AlertPrefsState
 import com.example.data.local.BusinessConfigEntity
 import com.example.data.local.CashAuditEntity
@@ -88,7 +83,6 @@ import java.nio.charset.StandardCharsets
 sealed interface AuthGateState {
   data object Loading : AuthGateState
   data object NeedsServerPairing : AuthGateState
-  data object NeedsSetup : AuthGateState
   data class NeedsLogin(
     val businessName: String,
     val ownerName: String,
@@ -148,7 +142,6 @@ data class NexoAppState(
   val authState: AuthGateState = AuthGateState.Loading,
   val config: BusinessConfigEntity? = null,
   val users: List<UserAccountEntity> = emptyList(),
-  val licenseStatus: LicenseStatus = LicenseStatus.Trial(0L, 0L, 7),
   val products: List<ProductEntity> = emptyList(),
   val movements: List<InventoryMovementEntity> = emptyList(),
   val sales: List<SaleWithItems> = emptyList(),
@@ -229,10 +222,8 @@ data class PurchaseCartEntry(
 
 class NexoViewModel(
   private val repository: NexoRepository,
-  private val backupManager: BackupManager,
   private val pdfGenerator: PdfGenerator,
   private val imageStore: LocalImageStore,
-  private val licenseVault: LicenseCodeVault? = null,
   private val appUpdateManager: AppUpdateManager? = null,
   private val syncManager: NexoSyncManager? = null,
 ) : ViewModel() {
@@ -282,16 +273,6 @@ class NexoViewModel(
     Penta(accounts, denoms, cashAudits, invAudits, savedCats)
   }
 
-  private val licenseStateFlow: Flow<LicenseReserveState> =
-    licenseVault?.state ?: flowOf(LicenseReserveState())
-
-  private val clockFlow: Flow<Long> = flow {
-    while (true) {
-      emit(System.currentTimeMillis())
-      delay(60L * 60_000L)
-    }
-  }
-
   private val alertPrefsCombinedFlow = combine(
     repository.alertPrefsStateFlow,
     repository.systemNotificationsEnabledFlow,
@@ -302,13 +283,16 @@ class NexoViewModel(
   }
 
   private val runtimeMetaFlow = combine(
-    licenseStateFlow,
-    clockFlow,
     repository.archivedProductsFlow,
     repository.alertedLowStockIdsFlow,
     alertPrefsCombinedFlow,
-  ) { _, nowMs, archived, alertedIds, alertQuad ->
-    Penta(nowMs, archived, alertedIds, alertQuad.first, Triple(alertQuad.second, alertQuad.third, alertQuad.fourth))
+  ) { archived, alertedIds, alertQuad ->
+    Quad(
+      archived,
+      alertedIds,
+      alertQuad.first,
+      Triple(alertQuad.second, alertQuad.third, alertQuad.fourth),
+    )
   }
 
   val ticketPrinterMac: StateFlow<String?> = repository.ticketPrinterMacFlow.stateIn(
@@ -340,9 +324,6 @@ class NexoViewModel(
     started = SharingStarted.WhileSubscribed(5000),
     initialValue = emptyList(),
   )
-
-  val licenseReserve: StateFlow<LicenseReserveState> = licenseVault?.state
-    ?: MutableStateFlow(LicenseReserveState()).asStateFlow()
 
   private val serverStage1Flow: Flow<ServerSyncSnapshot> = if (syncManager == null) {
     flowOf(ServerSyncSnapshot())
@@ -443,9 +424,12 @@ class NexoViewModel(
         ?: users.firstOrNull { it.isActive }?.username
         ?: "admin"
       when {
-        config == null -> AuthGateState.NeedsSetup
         loggedUser.isNullOrBlank() || activeAccount == null ->
-          AuthGateState.NeedsLogin(config.businessName, config.ownerName, loginHint)
+          AuthGateState.NeedsLogin(
+            businessName = config?.businessName ?: "Nexo Contable Pro",
+            ownerName = config?.ownerName ?: "",
+            usernameHint = loginHint,
+          )
         else -> AuthGateState.Authenticated(
           username = activeAccount.username,
           role = activeAccount.role,
@@ -456,36 +440,12 @@ class NexoViewModel(
       }
     }
 
-    val licenseStatus = if (inServerMode) {
-      LicenseStatus.Active(
-        payload = com.example.core.LicensePayload(
-          version = 1,
-          licenseId = "SERVER",
-          businessName = config?.businessName.orEmpty(),
-          deviceId = "LAN",
-          plan = "SERVIDOR_LAN",
-          months = 12,
-          isMigration = false,
-          issuedAt = 0L,
-          expiresAt = Long.MAX_VALUE / 2,
-        ),
-        activatedAt = 0L,
-        daysRemaining = 365,
-      )
-    } else {
-      repository.evaluateLicense(
-        config = config,
-        nowMs = runtimeMeta.first,
-        maxObservedPrefMs = fin.fifth,
-      )
-    }
     val cashSummary = repository.computeCashSummary(fin.fourth)
 
     NexoAppState(
       authState = authState,
       config = config,
       users = users,
-      licenseStatus = licenseStatus,
       products = base.third,
       movements = base.fourth,
       sales = fin.first,
@@ -498,12 +458,12 @@ class NexoViewModel(
       cashAudits = aud.third,
       inventoryAudits = aud.fourth,
       savedCategories = aud.fifth,
-      archivedProducts = runtimeMeta.second,
-      alertedLowStockIds = runtimeMeta.third,
-      alertPrefsState = runtimeMeta.fourth,
-      systemNotificationsEnabled = runtimeMeta.fifth.first,
-      notificationPermissionRequested = runtimeMeta.fifth.second,
-      workShifts = runtimeMeta.fifth.third,
+      archivedProducts = runtimeMeta.first,
+      alertedLowStockIds = runtimeMeta.second,
+      alertPrefsState = runtimeMeta.third,
+      systemNotificationsEnabled = runtimeMeta.fourth.first,
+      notificationPermissionRequested = runtimeMeta.fourth.second,
+      workShifts = runtimeMeta.fourth.third,
       isServerMode = inServerMode,
       serverBaseUrl = session.serverBaseUrl,
       connectionStatus = srv.connectionStatus,
@@ -626,9 +586,6 @@ class NexoViewModel(
 
   private val _lastCompletedPurchase = MutableStateFlow<PurchaseWithItems?>(null)
   val lastCompletedPurchase: StateFlow<PurchaseWithItems?> = _lastCompletedPurchase.asStateFlow()
-
-  private val _pendingBackupPreview = MutableStateFlow<BackupPreview?>(null)
-  val pendingBackupPreview: StateFlow<BackupPreview?> = _pendingBackupPreview.asStateFlow()
 
   private val _updateState = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
   val updateState: StateFlow<AppUpdateUiState> = _updateState.asStateFlow()
@@ -772,35 +729,6 @@ class NexoViewModel(
 
   fun setDashboardPeriod(period: DashboardPeriod) {
     _dashboardPeriod.value = period
-  }
-
-  fun setupBusiness(
-    businessName: String,
-    ownerName: String,
-    username: String,
-    password: String,
-    currencyCode: String,
-    currencySymbol: String,
-    initialCashCents: Long,
-  ) {
-    if (_isBusy.value) return
-    viewModelScope.launch {
-      _isBusy.value = true
-      try {
-        repository.setupBusinessAndAdmin(
-          businessName = businessName,
-          ownerName = ownerName,
-          username = username,
-          password = password,
-          currencyCode = currencyCode,
-          currencySymbol = currencySymbol,
-          initialCashCents = initialCashCents,
-        ).onFailure { notify(it.message ?: "Error al configurar el negocio") }
-          .onSuccess { notify("Negocio configurado correctamente") }
-      } finally {
-        _isBusy.value = false
-      }
-    }
   }
 
   fun scanLanServers() {
@@ -1656,11 +1584,10 @@ class NexoViewModel(
   fun markDashboardAlertsSeen(
     outIds: Set<Long>,
     lowIds: Set<Long>,
-    licenseTier: String?,
     shiftIds: Set<Long> = emptySet(),
   ) {
     viewModelScope.launch {
-      repository.markAlertsSeen(outIds, lowIds, licenseTier, shiftIds)
+      repository.markAlertsSeen(outIds, lowIds, shiftIds)
     }
   }
 
@@ -1678,13 +1605,6 @@ class NexoViewModel(
     }
   }
 
-  fun dismissLicenseAlert(licenseTier: String, context: Context? = null) {
-    viewModelScope.launch {
-      repository.dismissLicenseAlert(licenseTier)
-      context?.let { NexoNotificationHelper.cancelAlert(it, NexoNotificationHelper.NOTIF_ID_LICENSE) }
-    }
-  }
-
   fun dismissShiftAlert(shiftIds: Set<Long>, context: Context? = null) {
     viewModelScope.launch {
       repository.dismissShiftAlerts(shiftIds)
@@ -1695,12 +1615,11 @@ class NexoViewModel(
   fun dismissAllDashboardAlerts(
     outIds: Set<Long>,
     lowIds: Set<Long>,
-    licenseTier: String?,
     shiftIds: Set<Long> = emptySet(),
     context: Context? = null,
   ) {
     viewModelScope.launch {
-      repository.dismissAllAlerts(outIds, lowIds, licenseTier, shiftIds)
+      repository.dismissAllAlerts(outIds, lowIds, shiftIds)
       context?.let { NexoNotificationHelper.cancelAll(it) }
     }
   }
@@ -1730,20 +1649,16 @@ class NexoViewModel(
     val lowProducts = st.products.filter { it.stock > 0.0 && it.stock <= it.minStock }
     val activeOutIds = outProducts.map { it.id }.toSet()
     val activeLowIds = lowProducts.map { it.id }.toSet()
-    val activeLicTier = activeLicenseAlertTier(st.licenseStatus)
     val shiftAlerts = if (st.isAdmin) extractDiscrepantShiftAlerts(st.workShifts, st.users) else emptyList()
     val activeShiftIds = shiftAlerts.map { it.shiftId }.toSet()
 
     viewModelScope.launch {
-      repository.pruneRecoveredAlertStates(activeOutIds, activeLowIds, activeLicTier, activeShiftIds)
+      repository.pruneRecoveredAlertStates(activeOutIds, activeLowIds, activeShiftIds)
       if (activeOutIds.isEmpty()) {
         NexoNotificationHelper.cancelAlert(context, NexoNotificationHelper.NOTIF_ID_OUT_OF_STOCK)
       }
       if (activeLowIds.isEmpty()) {
         NexoNotificationHelper.cancelAlert(context, NexoNotificationHelper.NOTIF_ID_LOW_STOCK)
-      }
-      if (activeLicTier == null) {
-        NexoNotificationHelper.cancelAlert(context, NexoNotificationHelper.NOTIF_ID_LICENSE)
       }
       if (activeShiftIds.isEmpty() || st.isSeller) {
         NexoNotificationHelper.cancelAlert(context, NexoNotificationHelper.NOTIF_ID_SHIFT_DISCREPANCY)
@@ -1776,26 +1691,6 @@ class NexoViewModel(
         )
         changed = true
       }
-      if (activeLicTier != null &&
-        prefs.notifiedLicenseTier != activeLicTier &&
-        prefs.dismissedLicenseTier != activeLicTier
-      ) {
-        val (title, body) = when (val lic = st.licenseStatus) {
-          is LicenseStatus.Expired ->
-            "Licencia vencida" to "El sistema está en modo solo lectura. Activa una licencia para continuar."
-          is LicenseStatus.Trial ->
-            "Evaluación por vencer" to "Quedan ${lic.daysRemaining} día(s) de evaluación local."
-          is LicenseStatus.Active ->
-            "Licencia por vencer" to "Tu licencia vence en ${lic.daysRemaining} día(s). Renuévala a tiempo."
-        }
-        NexoNotificationHelper.postAlert(
-          context = context,
-          notificationId = NexoNotificationHelper.NOTIF_ID_LICENSE,
-          title = title,
-          message = body,
-        )
-        changed = true
-      }
       if (st.isAdmin && activeShiftIds.any { it !in prefs.notifiedShiftAlertIds && it !in prefs.dismissedShiftAlertIds }) {
         val sym = st.config.currencySymbol
         val latest = shiftAlerts.first()
@@ -1815,7 +1710,7 @@ class NexoViewModel(
         changed = true
       }
       if (changed) {
-        repository.updateNotifiedAlertSnapshot(activeOutIds, activeLowIds, activeLicTier, activeShiftIds)
+        repository.updateNotifiedAlertSnapshot(activeOutIds, activeLowIds, activeShiftIds)
       }
     }
   }
@@ -2488,7 +2383,7 @@ class NexoViewModel(
     }
   }
 
-  // Settings & License
+  // Settings
   fun updateBusinessSettings(
     businessName: String,
     ownerName: String,
@@ -2559,42 +2454,6 @@ class NexoViewModel(
             }
             .onFailure { notify(it.message ?: "No se pudo cambiar la contraseña") }
         }
-      } finally {
-        _isBusy.value = false
-      }
-    }
-  }
-
-  fun requestLicenseCode(onRequested: (Int) -> Unit) {
-    if (!requireAdminAccess("Licencia")) return
-    if (_isBusy.value) return
-    viewModelScope.launch {
-      _isBusy.value = true
-      try {
-        repository.requestLicenseCode()
-          .onSuccess { number ->
-            notify("Código solicitado: $number")
-            onRequested(number)
-          }
-          .onFailure { notify(it.message ?: "No se pudo solicitar un código") }
-      } finally {
-        _isBusy.value = false
-      }
-    }
-  }
-
-  fun activateLicenseCode(number: Int, pastedCode: String, onActivated: () -> Unit) {
-    if (!requireAdminAccess("Licencia")) return
-    if (_isBusy.value) return
-    viewModelScope.launch {
-      _isBusy.value = true
-      try {
-        repository.activateLicenseCode(number, pastedCode)
-          .onSuccess {
-            notify("Licencia activada por un mes")
-            onActivated()
-          }
-          .onFailure { notify(it.message ?: "Código de licencia inválido") }
       } finally {
         _isBusy.value = false
       }
@@ -3101,119 +2960,6 @@ class NexoViewModel(
     }
   }
 
-  // Backup Export & Verified Restore (ZIP + JSON backwards compatibility)
-  fun exportBackupToUri(context: Context, uri: Uri) {
-    if (!requireAdminAccess("Copias de seguridad")) return
-    if (_isBusy.value) return
-    viewModelScope.launch {
-      _isBusy.value = true
-      try {
-        runCatching {
-          withContext(Dispatchers.IO) {
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-              backupManager.createBackupZip(out)
-            } ?: error("No se pudo escribir en la ubicación seleccionada")
-          }
-        }.onSuccess { notify("Copia de seguridad ZIP guardada con verificación SHA-256") }
-          .onFailure { notify("Error al crear copia: ${it.message}") }
-      } finally {
-        _isBusy.value = false
-      }
-    }
-  }
-
-  fun inspectBackupUri(context: Context, uri: Uri) {
-    if (!requireAdminAccess("Copias de seguridad")) return
-    if (_isBusy.value) return
-    viewModelScope.launch {
-      _isBusy.value = true
-      try {
-        val inspected = runCatching {
-          val tempZip = File(context.cacheDir, "restore_preview_${System.currentTimeMillis()}.zip")
-          var isZip = false
-          withContext(Dispatchers.IO) {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-              val header = ByteArray(2)
-              val read = input.read(header)
-              isZip = read == 2 && header[0] == 0x50.toByte() && header[1] == 0x4B.toByte()
-              if (isZip) {
-                tempZip.outputStream().use { out ->
-                  out.write(header, 0, read)
-                  input.copyTo(out)
-                }
-              } else {
-                val rest = input.readBytes()
-                val combined = if (read > 0) header.copyOf(read) + rest else rest
-                tempZip.delete()
-                return@withContext String(combined, StandardCharsets.UTF_8) to null
-              }
-            } ?: error("No se pudo leer el archivo")
-            null to tempZip
-          }
-        }
-        if (inspected.isFailure) {
-          notify("Error leyendo archivo: ${inspected.exceptionOrNull()?.message}")
-          return@launch
-        }
-        val (rawJson, tempZip) = inspected.getOrThrow()
-        if (tempZip != null) {
-          backupManager.validateBackupZip(tempZip)
-            .onSuccess {
-              _pendingBackupPreview.value?.cachedZipFilePath?.let { old -> File(old).delete() }
-              _pendingBackupPreview.value = it
-            }
-            .onFailure {
-              tempZip.delete()
-              notify(it.message ?: "Archivo ZIP de copia inválido")
-            }
-        } else if (rawJson != null) {
-          backupManager.validateBackup(rawJson)
-            .onSuccess {
-              _pendingBackupPreview.value?.cachedZipFilePath?.let { old -> File(old).delete() }
-              _pendingBackupPreview.value = it
-            }
-            .onFailure { notify(it.message ?: "Archivo de copia inválido") }
-        }
-      } finally {
-        _isBusy.value = false
-      }
-    }
-  }
-
-  fun cancelBackupRestore() {
-    _pendingBackupPreview.value?.cachedZipFilePath?.let { runCatching { File(it).delete() } }
-    _pendingBackupPreview.value = null
-  }
-
-  fun confirmBackupRestore() {
-    if (!requireAdminAccess("Copias de seguridad")) return
-    val preview = _pendingBackupPreview.value ?: return
-    if (_isBusy.value) return
-    viewModelScope.launch {
-      _isBusy.value = true
-      try {
-        val result = if (preview.isZip) {
-          backupManager.restoreVerifiedZip(preview)
-        } else {
-          backupManager.restoreVerifiedBackup(preview)
-        }
-        result
-          .onSuccess {
-            preview.cachedZipFilePath?.let { runCatching { File(it).delete() } }
-            _pendingBackupPreview.value = null
-            resetAllSaleCarts()
-            _purchaseCart.value = emptyList()
-            notify("Copia de seguridad restaurada correctamente")
-          }
-          .onFailure {
-            notify(it.message ?: "Fallo al restaurar. Datos originales intactos.")
-          }
-      } finally {
-        _isBusy.value = false
-      }
-    }
-  }
-
   // Audits & Payment Accounts
   fun computeCashAuditSnapshot(): CashAuditSnapshot {
     val st = appState.value
@@ -3433,29 +3179,13 @@ class NexoViewModel(
       }.sortedByDescending { it.closedAtMs }
     }
 
-    fun activeLicenseAlertTier(status: LicenseStatus): String? = when (status) {
-      is LicenseStatus.Expired -> "EXPIRED"
-      is LicenseStatus.Trial -> when {
-        status.daysRemaining <= 1 -> "TRIAL_URGENT"
-        status.daysRemaining <= 5 -> "TRIAL_SOON"
-        else -> null
-      }
-      is LicenseStatus.Active -> when {
-        status.daysRemaining <= 2 -> "ACTIVE_URGENT"
-        status.daysRemaining <= 7 -> "ACTIVE_SOON"
-        else -> null
-      }
-    }
-
     fun factory(container: AppContainer): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
       @Suppress("UNCHECKED_CAST")
       override fun <T : ViewModel> create(modelClass: Class<T>): T {
         return NexoViewModel(
           repository = container.repository,
-          backupManager = container.backupManager,
           pdfGenerator = container.pdfGenerator,
           imageStore = container.imageStore,
-          licenseVault = container.licenseVault,
           appUpdateManager = container.appUpdateManager,
           syncManager = container.syncManager,
         ) as T

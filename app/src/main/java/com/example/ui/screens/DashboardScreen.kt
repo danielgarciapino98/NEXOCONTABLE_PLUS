@@ -45,7 +45,6 @@ import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PointOfSale
 import androidx.compose.material.icons.outlined.ShoppingBag
 import androidx.compose.material.icons.outlined.Sync
-import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -86,7 +85,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.DashboardPeriod
 import com.example.core.Formatters
-import com.example.core.LicenseStatus
 import com.example.core.NexoNotificationHelper
 import com.example.core.ServerUiLabels
 import com.example.core.TicketPrinter
@@ -105,7 +103,6 @@ import com.example.ui.components.DonutSegment
 import com.example.ui.components.ClearTextButton
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.KpiCard
-import com.example.ui.components.LicenseStatusBanner
 import com.example.ui.components.NativeBarChart
 import com.example.ui.components.NativeDonutBreakdownCard
 import com.example.ui.components.NexoLogoImage
@@ -135,14 +132,12 @@ fun DashboardScreen(
   onNavigateToLowStock: () -> Unit,
   onNavigateToOutOfStock: () -> Unit = onNavigateToLowStock,
   onNavigateToReports: () -> Unit,
-  onNavigateToLicense: () -> Unit,
   onLogout: () -> Unit,
-  onMarkAlertsSeen: (Set<Long>, Set<Long>, String?, Set<Long>) -> Unit = { _, _, _, _ -> },
-  onDismissLicenseAlert: (String, Context) -> Unit = { _, _ -> },
+  onMarkAlertsSeen: (Set<Long>, Set<Long>, Set<Long>) -> Unit = { _, _, _ -> },
   onDismissOutOfStockAlert: (Set<Long>, Context) -> Unit = { _, _ -> },
   onDismissLowStockAlert: (Set<Long>, Context) -> Unit = { _, _ -> },
   onDismissShiftAlert: (Set<Long>, Context) -> Unit = { _, _ -> },
-  onDismissAllAlerts: (Set<Long>, Set<Long>, String?, Set<Long>, Context) -> Unit = { _, _, _, _, _ -> },
+  onDismissAllAlerts: (Set<Long>, Set<Long>, Set<Long>, Context) -> Unit = { _, _, _, _ -> },
   onEnableSystemNotifications: (Boolean, Context) -> Unit = { _, _ -> },
   onNavigateToSales: () -> Unit = {},
   onNavigateToExpenses: () -> Unit = {},
@@ -225,16 +220,6 @@ fun DashboardScreen(
   val outOfStockProducts = productSnapshot.first
   val lowStockOnlyProducts = productSnapshot.second
   val inventoryCostTotal = productSnapshot.third
-  val activeLicenseTier = NexoViewModel.activeLicenseAlertTier(state.licenseStatus)
-  val licenseAlert: Pair<String, String>? = when (val lic = state.licenseStatus) {
-    is LicenseStatus.Expired -> "Licencia vencida" to "El sistema está en modo solo lectura. Activa una licencia para continuar operando."
-    is LicenseStatus.Trial -> if (lic.daysRemaining <= 5) {
-      "Evaluación por vencer" to "Quedan ${lic.daysRemaining} días de evaluación."
-    } else null
-    is LicenseStatus.Active -> if (lic.daysRemaining <= 7) {
-      "Licencia por vencer" to "Tu licencia vence en ${lic.daysRemaining} días. Renuévala a tiempo."
-    } else null
-  }
   val activeOutIds = remember(outOfStockProducts) { outOfStockProducts.map { it.id }.toSet() }
   val activeLowIds = remember(lowStockOnlyProducts) { lowStockOnlyProducts.map { it.id }.toSet() }
   val shiftAlerts = remember(workShifts, state.users, state.isSeller) {
@@ -252,16 +237,12 @@ fun DashboardScreen(
   val visibleShiftAlerts = remember(shiftAlerts, alertPrefs.dismissedShiftAlertIds) {
     shiftAlerts.filter { it.shiftId !in alertPrefs.dismissedShiftAlertIds }
   }
-  val showLicenseAlertCard = !state.isServerMode && !state.isSeller && licenseAlert != null && alertPrefs.dismissedLicenseTier != activeLicenseTier
   val showOutAlertCard = visibleOutProducts.isNotEmpty()
   val showLowAlertCard = visibleLowProducts.isNotEmpty()
-  val visibleAlertCount = (if (showLicenseAlertCard) 1 else 0) +
-    (if (showOutAlertCard) 1 else 0) +
+  val visibleAlertCount = (if (showOutAlertCard) 1 else 0) +
     (if (showLowAlertCard) 1 else 0) +
     visibleShiftAlerts.size
   val unreadAlertCount = (
-    if (showLicenseAlertCard && activeLicenseTier != null && alertPrefs.seenLicenseTier != activeLicenseTier) 1 else 0
-    ) + (
     if (showOutAlertCard && visibleOutProducts.any { it.id !in alertPrefs.seenOutOfStockIds }) 1 else 0
     ) + (
     if (showLowAlertCard && visibleLowProducts.any { it.id !in alertPrefs.seenLowStockAlertIds }) 1 else 0
@@ -374,7 +355,7 @@ fun DashboardScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
               IconButton(
                 onClick = {
-                  onMarkAlertsSeen(activeOutIds, activeLowIds, activeLicenseTier, activeShiftIds)
+                  onMarkAlertsSeen(activeOutIds, activeLowIds, activeShiftIds)
                   showAlertsDialog = true
                 },
                 modifier = Modifier.testTag("dashboard_alerts_bell"),
@@ -385,7 +366,6 @@ fun DashboardScreen(
                       Badge(
                         containerColor = if (
                           visibleOutProducts.isNotEmpty() ||
-                          (!state.isSeller && state.licenseStatus is LicenseStatus.Expired) ||
                           visibleShiftAlerts.any { !it.isSurplus }
                         ) {
                           nexo.loss
@@ -486,66 +466,6 @@ fun DashboardScreen(
             }
           }
 
-          if (!state.isServerMode && !state.isSeller) {
-            val (licText, licTextColor, licContainerColor) = when (val lic = state.licenseStatus) {
-              is LicenseStatus.Active -> Triple(
-                "Licencia activa (${lic.daysRemaining} días restantes)",
-                Color(0xFF064E3B),
-                nexo.profitContainer,
-              )
-              is LicenseStatus.Trial -> Triple(
-                "Evaluación local (${lic.daysRemaining} días restantes)",
-                Color(0xFF0D253F),
-                Color(0xFFDBEAFE),
-              )
-              is LicenseStatus.Expired -> Triple(
-                "Licencia vencida • Solo lectura",
-                nexo.loss,
-                nexo.lossContainer,
-              )
-            }
-            Surface(
-              onClick = onNavigateToLicense,
-              shape = MaterialTheme.shapes.small,
-              color = licContainerColor,
-              modifier = Modifier.fillMaxWidth().testTag("dashboard_license_pill"),
-            ) {
-              Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-              ) {
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  modifier = Modifier.weight(1f),
-                ) {
-                  Icon(
-                    imageVector = Icons.Outlined.VerifiedUser,
-                    contentDescription = null,
-                    tint = licTextColor,
-                    modifier = Modifier.size(16.dp),
-                  )
-                  Spacer(Modifier.width(8.dp))
-                  AutoShrinkSingleLineText(
-                    text = licText,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = licTextColor,
-                    fontWeight = FontWeight.SemiBold,
-                    minFontSize = 11.sp,
-                  )
-                }
-                Spacer(Modifier.width(8.dp))
-                Text(
-                  text = "Gestionar",
-                  style = MaterialTheme.typography.labelMedium,
-                  fontWeight = FontWeight.Bold,
-                  color = licTextColor,
-                  maxLines = 1,
-                  softWrap = false,
-                )
-              }
-            }
-          }
         }
       }
     }
@@ -672,7 +592,7 @@ fun DashboardScreen(
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            val canCloseHere = if (state.isServerMode) state.canCloseSelfShift else (!state.isSeller && state.licenseStatus.canWrite)
+            val canCloseHere = if (state.isServerMode) state.canCloseSelfShift else !state.isSeller
             if (canCloseHere) {
               Button(
                 onClick = onCloseShiftRequested,
@@ -687,7 +607,7 @@ fun DashboardScreen(
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            val canOpenHere = if (state.isServerMode) (state.canSell || state.canOperateCash) else state.licenseStatus.canWrite
+            val canOpenHere = if (state.isServerMode) (state.canSell || state.canOperateCash) else true
             val hasClosedHistory = !state.isSeller && workShifts.any { it.closedAt != null }
             if (canOpenHere || hasClosedHistory) {
               FlowRow(
@@ -791,15 +711,6 @@ fun DashboardScreen(
             }
           }
         }
-      }
-    }
-
-    if (!state.isServerMode && !state.isSeller) {
-      item {
-        LicenseStatusBanner(
-          licenseStatus = state.licenseStatus,
-          onNavigateToLicense = onNavigateToLicense,
-        )
       }
     }
 
@@ -1416,34 +1327,6 @@ fun DashboardScreen(
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
-          if (showLicenseAlertCard && licenseAlert != null && activeLicenseTier != null) {
-            Card(
-              onClick = {
-                showAlertsDialog = false
-                onNavigateToLicense()
-              },
-              colors = CardDefaults.cardColors(containerColor = nexo.lossContainer),
-              border = BorderStroke(1.dp, nexo.loss.copy(alpha = 0.4f)),
-              modifier = Modifier.fillMaxWidth().testTag("alert_item_license"),
-            ) {
-              Row(
-                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                verticalAlignment = Alignment.Top,
-              ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                  Text(licenseAlert.first, style = MaterialTheme.typography.titleSmall, color = nexo.loss, fontWeight = FontWeight.Bold)
-                  Text(licenseAlert.second, style = MaterialTheme.typography.bodySmall)
-                  Text("Toca para gestionar licencia", style = MaterialTheme.typography.labelSmall, color = nexo.mediumBlue)
-                }
-                IconButton(
-                  onClick = { onDismissLicenseAlert(activeLicenseTier, context) },
-                  modifier = Modifier.size(36.dp).testTag("alert_dismiss_license"),
-                ) {
-                  Icon(Icons.Outlined.DeleteOutline, contentDescription = "Eliminar alerta de licencia", tint = nexo.loss, modifier = Modifier.size(18.dp))
-                }
-              }
-            }
-          }
           if (showOutAlertCard) {
             Card(
               onClick = {
@@ -1592,7 +1475,7 @@ fun DashboardScreen(
                   )
                 }
                 Text(
-                  text = "Activa las notificaciones del sistema para enterarte al instante si un producto se agota o vence la licencia.",
+                  text = "Activa las notificaciones del sistema para enterarte al instante si un producto se agota o hay diferencias en turnos.",
                   style = MaterialTheme.typography.bodySmall,
                 )
                 OutlinedButton(
@@ -1609,7 +1492,7 @@ fun DashboardScreen(
       dismissButton = {
         if (visibleAlertCount > 0) {
           TextButton(
-            onClick = { onDismissAllAlerts(activeOutIds, activeLowIds, activeLicenseTier, activeShiftIds, context) },
+            onClick = { onDismissAllAlerts(activeOutIds, activeLowIds, activeShiftIds, context) },
             modifier = Modifier.testTag("alert_dismiss_all_button"),
           ) {
             Text("Limpiar todo", color = nexo.loss)

@@ -21,8 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.VerifiedUser
-import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -68,7 +66,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.request.ImageRequest
 import com.example.R
-import com.example.core.LicenseStatus
 import com.example.ui.theme.LocalNexoColors
 import kotlin.math.abs
 
@@ -268,70 +265,6 @@ fun StatusPill(
       overflow = TextOverflow.Ellipsis,
       modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
     )
-  }
-}
-
-@Composable
-fun LicenseStatusBanner(
-  licenseStatus: LicenseStatus,
-  onNavigateToLicense: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  val nexo = LocalNexoColors.current
-  when (licenseStatus) {
-    is LicenseStatus.Active -> Unit
-    is LicenseStatus.Trial -> {
-      if (licenseStatus.daysRemaining <= 5) {
-        Surface(
-          onClick = onNavigateToLicense,
-          modifier = modifier.fillMaxWidth(),
-          shape = MaterialTheme.shapes.medium,
-          color = nexo.warningContainer,
-        ) {
-          Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Icon(Icons.Outlined.VerifiedUser, contentDescription = null, tint = nexo.warning)
-            Spacer(Modifier.width(10.dp))
-            Text(
-              text = "Evaluación local: quedan ${licenseStatus.daysRemaining} días. Toca para activar licencia.",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurface,
-              modifier = Modifier.weight(1f),
-            )
-          }
-        }
-      }
-    }
-    is LicenseStatus.Expired -> {
-      Surface(
-        onClick = onNavigateToLicense,
-        modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = nexo.lossContainer,
-      ) {
-        Row(
-          modifier = Modifier.padding(12.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Icon(Icons.Outlined.WarningAmber, contentDescription = "Licencia vencida", tint = nexo.loss)
-          Spacer(Modifier.width(10.dp))
-          Column(modifier = Modifier.weight(1f)) {
-            Text(
-              text = "Licencia vencida • Modo consulta y exportación",
-              style = MaterialTheme.typography.labelLarge,
-              color = nexo.loss,
-            )
-            Text(
-              text = "Tus datos permanecen seguros. Renueva aquí para registrar nuevas operaciones.",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurface,
-            )
-          }
-        }
-      }
-    }
   }
 }
 

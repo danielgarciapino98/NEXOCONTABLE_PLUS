@@ -68,7 +68,6 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.core.AppUpdateManager
 import com.example.core.AppUpdateUiState
-import com.example.core.LicenseStatus
 import com.example.ui.AuthGateState
 import com.example.ui.NexoViewModel
 import com.example.ui.components.AppUpdateDialog
@@ -78,7 +77,6 @@ import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.FinanceScreen
 import com.example.ui.screens.InventoryFilterMode
 import com.example.ui.screens.InventoryScreen
-import com.example.ui.screens.LicenseGateScreen
 import com.example.ui.screens.ManagementScreen
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.SalesScreen
@@ -175,8 +173,6 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
   val purchaseCart by viewModel.purchaseCart.collectAsStateWithLifecycle()
   val lastCompletedSale by viewModel.lastCompletedSale.collectAsStateWithLifecycle()
   val lastCompletedPurchase by viewModel.lastCompletedPurchase.collectAsStateWithLifecycle()
-  val pendingBackupPreview by viewModel.pendingBackupPreview.collectAsStateWithLifecycle()
-  val licenseReserve by viewModel.licenseReserve.collectAsStateWithLifecycle()
   val activeShift by viewModel.activeShift.collectAsStateWithLifecycle()
   val workShifts by viewModel.workShifts.collectAsStateWithLifecycle()
   val printerMac by viewModel.ticketPrinterMac.collectAsStateWithLifecycle()
@@ -190,7 +186,6 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
   val rootContext = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
   val snackbarHostState = remember { SnackbarHostState() }
-  var readOnlyBypassExpiredGate by remember { mutableStateOf(false) }
   var autoLaunchedInstallerPath by remember { mutableStateOf<String?>(null) }
 
   val launchApkInstaller: (String) -> Unit = { path ->
@@ -227,12 +222,6 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
     }
   }
 
-  LaunchedEffect(state.licenseStatus.canWrite) {
-    if (state.licenseStatus.canWrite) {
-      readOnlyBypassExpiredGate = false
-    }
-  }
-
   LaunchedEffect(Unit) {
     viewModel.messages.collectLatest { msg ->
       snackbarHostState.showSnackbar(msg)
@@ -247,7 +236,6 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
     }
 
     AuthGateState.NeedsServerPairing,
-    AuthGateState.NeedsSetup,
     is AuthGateState.NeedsLogin -> {
       Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -257,7 +245,6 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
           AuthScreen(
             authState = auth,
             isBusy = isBusy,
-            onSetupBusiness = viewModel::setupBusiness,
             onLogin = viewModel::login,
             isScanningLan = state.isScanningLan,
             discoveredServers = state.discoveredServers,
@@ -290,25 +277,6 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
     }
 
     is AuthGateState.Authenticated -> {
-      val expiredLicense = if (state.isServerMode) null else state.licenseStatus as? LicenseStatus.Expired
-      if (expiredLicense != null && !readOnlyBypassExpiredGate) {
-        Scaffold(
-          snackbarHost = { SnackbarHost(snackbarHostState) },
-          contentWindowInsets = WindowInsets.safeDrawing,
-        ) { innerPadding ->
-          Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-            LicenseGateScreen(
-              state = state,
-              expiredStatus = expiredLicense,
-              isBusy = isBusy,
-              reserve = licenseReserve,
-              onRequestLicenseCode = viewModel::requestLicenseCode,
-              onActivateLicenseCode = viewModel::activateLicenseCode,
-              onContinueReadOnly = { readOnlyBypassExpiredGate = true },
-            )
-          }
-        }
-      } else {
         val navController = rememberNavController()
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentDestination = backStackEntry?.destination
@@ -319,7 +287,6 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
         }
         LaunchedEffect(
           state.products,
-          state.licenseStatus,
           state.systemNotificationsEnabled,
           state.alertPrefsState,
           state.workShifts,
@@ -532,12 +499,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onNavigateToReports = {
                       navigateSingleTop(NexoRoutes.REPORTS)
                     },
-                    onNavigateToLicense = {
-                      managementSubTab = 1
-                      navigateSingleTop(NexoRoutes.MANAGEMENT)
-                    },
                     onMarkAlertsSeen = viewModel::markDashboardAlertsSeen,
-                    onDismissLicenseAlert = viewModel::dismissLicenseAlert,
                     onDismissOutOfStockAlert = viewModel::dismissOutOfStockAlert,
                     onDismissLowStockAlert = viewModel::dismissLowStockAlert,
                     onDismissShiftAlert = viewModel::dismissShiftAlert,
@@ -554,10 +516,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onPostGlobalClose = viewModel::postGlobalClose,
                     onCreateCashRegister = viewModel::createCashRegister,
                     onAuthorizeUserOnRegister = viewModel::authorizeUserOnRegister,
-                    onLogout = {
-                      readOnlyBypassExpiredGate = false
-                      viewModel.logout()
-                    },
+                    onLogout = viewModel::logout,
                   )
                 }
 
@@ -703,15 +662,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                       state = state,
                       isBusy = isBusy,
                       initialSubTab = managementSubTab,
-                      pendingBackupPreview = pendingBackupPreview,
                       onOpenReports = { navController.navigate(NexoRoutes.REPORTS) },
-                      onExportBackup = viewModel::exportBackupToUri,
-                      onInspectBackup = viewModel::inspectBackupUri,
-                      onCancelBackupRestore = viewModel::cancelBackupRestore,
-                      onConfirmBackupRestore = viewModel::confirmBackupRestore,
-                      reserve = licenseReserve,
-                      onRequestLicenseCode = viewModel::requestLicenseCode,
-                      onActivateLicenseCode = viewModel::activateLicenseCode,
                       printerMac = printerMac,
                       printerPaperWidthMm = printerPaperWidthMm,
                       printerEncoding = printerEncoding,
@@ -723,7 +674,6 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                       onToggleSystemNotifications = viewModel::setSystemNotificationsEnabled,
                       onSaveSettings = viewModel::updateBusinessSettings,
                       onChangePassword = viewModel::changePassword,
-                      onVerifyAdminPassword = viewModel::verifyAdminPassword,
                       onCreateSeller = { displayName, username, password, onDone ->
                         viewModel.createSellerUser(displayName, username, password, onDone = onDone)
                       },
@@ -735,10 +685,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                       onCheckAppUpdates = { viewModel.checkAppUpdateIfNeeded(rootContext, forceCheck = true) },
                       onSetUserActive = viewModel::setUserActive,
                       onResetUserPassword = viewModel::resetUserPassword,
-                      onLogout = {
-                        readOnlyBypassExpiredGate = false
-                        viewModel.logout()
-                      },
+                      onLogout = viewModel::logout,
                     )
                   }
                 }
@@ -789,7 +736,6 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
             }
           }
         }
-      }
     }
   }
 

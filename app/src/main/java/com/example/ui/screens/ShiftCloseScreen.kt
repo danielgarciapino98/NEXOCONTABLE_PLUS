@@ -421,7 +421,7 @@ fun ShiftCloseScreen(
                     Text("Compartir", fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                   }
                 }
-                if (!state.isServerMode && index == 0 && state.licenseStatus.canWrite) {
+                if (!state.isServerMode && index == 0) {
                   OutlinedButton(
                     onClick = { pendingReopenShiftId = past.id },
                     enabled = !isBusy,

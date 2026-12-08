@@ -16,7 +16,6 @@ import com.example.R
 
 object NexoNotificationHelper {
   const val CHANNEL_ID = "nexo_pro_alerts_channel"
-  const val NOTIF_ID_LICENSE = 2001
   const val NOTIF_ID_OUT_OF_STOCK = 2002
   const val NOTIF_ID_LOW_STOCK = 2003
   const val NOTIF_ID_APP_UPDATE = 2004
@@ -34,10 +33,10 @@ object NexoNotificationHelper {
       if (manager.getNotificationChannel(CHANNEL_ID) == null) {
         val channel = NotificationChannel(
           CHANNEL_ID,
-          "Alertas de inventario y licencia",
+          "Alertas de inventario y turnos",
           NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-          description = "Avisos importantes de productos agotados, stock bajo y estado de licencia."
+          description = "Avisos importantes de productos agotados, stock bajo y cierres de turno."
         }
         manager.createNotificationChannel(channel)
       }
@@ -84,7 +83,6 @@ object NexoNotificationHelper {
 
   fun cancelAll(context: Context) {
     runCatching {
-      NotificationManagerCompat.from(context).cancel(NOTIF_ID_LICENSE)
       NotificationManagerCompat.from(context).cancel(NOTIF_ID_OUT_OF_STOCK)
       NotificationManagerCompat.from(context).cancel(NOTIF_ID_LOW_STOCK)
       NotificationManagerCompat.from(context).cancel(NOTIF_ID_SHIFT_DISCREPANCY)
