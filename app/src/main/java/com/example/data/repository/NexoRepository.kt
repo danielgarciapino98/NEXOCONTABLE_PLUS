@@ -2401,9 +2401,17 @@ class NexoRepository(
     ownerName: String,
     currencyCode: String = "CUP",
     currencySymbol: String = "CUP ",
+    dateFormatPattern: String = "dd/MM/yyyy",
+    reportHeaderInfo: String = "",
+    reportFooterNote: String = "Gracias por su preferencia",
+    forceOverwrite: Boolean = false,
   ) {
     val cleanBiz = businessName.trim().ifEmpty { "Nexo Contable Pro" }
     val cleanOwner = ownerName.trim().ifEmpty { "Propietario" }
+    val cleanCode = currencyCode.trim().uppercase().ifEmpty { "CUP" }
+    val cleanSymbol = currencySymbol.ifBlank { "$cleanCode " }
+    val cleanDateFmt = dateFormatPattern.trim().ifEmpty { "dd/MM/yyyy" }
+    val cleanFooter = reportFooterNote.trim().ifEmpty { "Gracias por su preferencia" }
     val installId = sessionPreferences.getOrCreateInstallationId()
     val now = System.currentTimeMillis()
     db.withTransaction {
@@ -2414,11 +2422,11 @@ class NexoRepository(
             id = 1,
             businessName = cleanBiz,
             ownerName = cleanOwner,
-            currencyCode = currencyCode,
-            currencySymbol = currencySymbol,
-            dateFormatPattern = "dd/MM/yyyy",
-            reportHeaderInfo = "",
-            reportFooterNote = "Gracias por su preferencia",
+            currencyCode = cleanCode,
+            currencySymbol = cleanSymbol,
+            dateFormatPattern = cleanDateFmt,
+            reportHeaderInfo = reportHeaderInfo.trim(),
+            reportFooterNote = cleanFooter,
             initialCashBalanceCents = 0L,
             installationId = installId,
             trialStartedAt = now,
@@ -2426,15 +2434,21 @@ class NexoRepository(
             updatedAt = now,
           )
         )
-        seedDefaultDenominationsIfEmpty(currencyCode)
-      } else if (existing.businessName != cleanBiz || existing.ownerName != cleanOwner) {
+        seedDefaultDenominationsIfEmpty(cleanCode)
+      } else if (forceOverwrite) {
         configDao.upsertConfig(
           existing.copy(
             businessName = cleanBiz,
             ownerName = cleanOwner,
+            currencyCode = cleanCode,
+            currencySymbol = cleanSymbol,
+            dateFormatPattern = cleanDateFmt,
+            reportHeaderInfo = reportHeaderInfo.trim().ifEmpty { existing.reportHeaderInfo },
+            reportFooterNote = cleanFooter,
             updatedAt = now,
           )
         )
+        seedDefaultDenominationsIfEmpty(cleanCode)
       }
     }
   }

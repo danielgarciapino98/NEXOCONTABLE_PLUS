@@ -93,9 +93,7 @@ fun AuthScreen(
   discoveredServers: List<DiscoveredLanServer> = emptyList(),
   onScanLanServers: () -> Unit = {},
   onPairWithServer: (rawUrlOrQr: String) -> Unit = {},
-  onUseLocalStandaloneMode: () -> Unit = {},
   onDisconnectServer: () -> Unit = {},
-  onSwitchToServerMode: () -> Unit = {},
 ) {
   val nexo = LocalNexoColors.current
   var showQrScanner by remember { mutableStateOf(false) }
@@ -271,14 +269,6 @@ fun AuthScreen(
               ) {
                 Text("Conectar manualmente")
               }
-
-              TextButton(
-                onClick = onUseLocalStandaloneMode,
-                enabled = !isBusy,
-                modifier = Modifier.align(Alignment.CenterHorizontally).testTag("use_local_mode_button"),
-              ) {
-                Text("Continuar en modo local (sin servidor)")
-              }
             }
 
             AuthGateState.NeedsSetup -> {
@@ -439,14 +429,6 @@ fun AuthScreen(
               ) {
                 Text("Crear negocio y acceder")
               }
-
-              TextButton(
-                onClick = onSwitchToServerMode,
-                enabled = !isBusy,
-                modifier = Modifier.align(Alignment.CenterHorizontally),
-              ) {
-                Text("Conectar a servidor Windows")
-              }
             }
 
             is AuthGateState.NeedsLogin -> {
@@ -520,6 +502,21 @@ fun AuthScreen(
                 modifier = Modifier.fillMaxWidth().testTag("login_password"),
               )
 
+              if (authState.isServerLogin) {
+                Surface(
+                  shape = RoundedCornerShape(10.dp),
+                  color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Text(
+                    text = "Servidor nuevo desde cero: entra con usuario admin y contraseña inicial 12345678 para configurar tu negocio.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                  )
+                }
+              }
+
               Button(
                 onClick = { onLogin(username, password) },
                 enabled = !isBusy,
@@ -538,15 +535,7 @@ fun AuthScreen(
                   enabled = !isBusy,
                   modifier = Modifier.align(Alignment.CenterHorizontally).testTag("change_server_button"),
                 ) {
-                  Text("Cambiar servidor / Usar modo local")
-                }
-              } else {
-                TextButton(
-                  onClick = onSwitchToServerMode,
-                  enabled = !isBusy,
-                  modifier = Modifier.align(Alignment.CenterHorizontally),
-                ) {
-                  Text("Conectar a servidor Windows")
+                  Text("Cambiar servidor")
                 }
               }
             }

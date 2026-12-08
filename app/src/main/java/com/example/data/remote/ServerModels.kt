@@ -21,6 +21,8 @@ data class ServerHealthDto(
   val database: String,
   val timestamp: Long,
   val productsCount: Int,
+  val needsSetup: Boolean = false,
+  val businessName: String? = null,
 )
 
 data class ServerConnectInfoDto(
@@ -28,6 +30,8 @@ data class ServerConnectInfoDto(
   val apiVersion: String,
   val loginEndpoint: String,
   val requiresIndividualLogin: Boolean,
+  val needsSetup: Boolean = false,
+  val businessName: String? = null,
 )
 
 data class ServerUserDto(
@@ -38,12 +42,23 @@ data class ServerUserDto(
   val isActive: Boolean = true,
   val createdAt: Long = 0L,
   val permissions: List<String> = emptyList(),
+  val mustChangePassword: Boolean = false,
 )
 
 data class ServerLoginResponse(
   val accessToken: String,
   val expiresAt: Long,
   val user: ServerUserDto,
+)
+
+data class ServerBusinessConfigDto(
+  val businessName: String,
+  val ownerName: String,
+  val currencyCode: String = "CUP",
+  val currencySymbol: String = "CUP ",
+  val dateFormatPattern: String = "dd/MM/yyyy",
+  val reportHeaderInfo: String = "",
+  val reportFooterNote: String = "Gracias por su preferencia",
 )
 
 data class ServerRoleDto(
@@ -300,6 +315,10 @@ object ServerJsonParser {
       database = obj.optString("database", "ok"),
       timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
       productsCount = obj.optInt("products", 0),
+      needsSetup = jsonBool(obj, "needs_setup", false) ||
+        jsonBool(obj, "requires_setup", false) ||
+        jsonBool(obj, "is_initial_setup", false),
+      businessName = obj.optString("business_name").takeIf { it.isNotBlank() },
     )
   }
 
@@ -310,12 +329,21 @@ object ServerJsonParser {
       apiVersion = obj.optString("api_version", "0.1.0"),
       loginEndpoint = obj.optString("login_endpoint", "/auth/login"),
       requiresIndividualLogin = obj.optBoolean("requires_individual_login", true),
+      needsSetup = jsonBool(obj, "needs_setup", false) ||
+        jsonBool(obj, "requires_setup", false) ||
+        jsonBool(obj, "is_initial_setup", false),
+      businessName = obj.optString("business_name").takeIf { it.isNotBlank() },
     )
   }
 
   fun parseLogin(json: String): ServerLoginResponse {
     val obj = JSONObject(json)
     val userObj = obj.getJSONObject("user")
+    val mustChange = jsonBool(obj, "must_change_password", false) ||
+      jsonBool(obj, "requires_setup", false) ||
+      jsonBool(userObj, "must_change_password", false) ||
+      jsonBool(userObj, "needs_password_change", false) ||
+      jsonBool(userObj, "is_default_password", false)
     return ServerLoginResponse(
       accessToken = obj.getString("access_token"),
       expiresAt = obj.optLong("expires_at", 0L),
@@ -323,6 +351,7 @@ object ServerJsonParser {
         id = userObj.getLong("id"),
         username = userObj.getString("username"),
         displayName = userObj.optString("display_name", userObj.getString("username")),
+        mustChangePassword = mustChange,
       ),
     )
   }
@@ -336,6 +365,9 @@ object ServerJsonParser {
         if (p.isNotBlank()) add(p)
       }
     }
+    val mustChange = jsonBool(obj, "must_change_password", false) ||
+      jsonBool(obj, "needs_password_change", false) ||
+      jsonBool(obj, "is_default_password", false)
     return ServerUserDto(
       id = obj.getLong("id"),
       username = obj.getString("username"),
@@ -343,6 +375,27 @@ object ServerJsonParser {
       role = obj.optString("role", "SELLER"),
       isActive = jsonBool(obj, "active", true),
       permissions = perms,
+      mustChangePassword = mustChange,
+    )
+  }
+
+  fun parseBusinessConfig(json: String): ServerBusinessConfigDto {
+    val obj = JSONObject(json)
+    val bizName = obj.optString("business_name").ifBlank { obj.optString("businessName") }
+    val owner = obj.optString("owner_name").ifBlank { obj.optString("ownerName") }
+    val currCode = obj.optString("currency_code").ifBlank { obj.optString("currencyCode", "CUP") }.ifBlank { "CUP" }
+    val currSymbol = obj.optString("currency_symbol").ifBlank { obj.optString("currencySymbol", "$currCode ") }
+    val dateFmt = obj.optString("date_format_pattern").ifBlank { obj.optString("dateFormatPattern", "dd/MM/yyyy") }.ifBlank { "dd/MM/yyyy" }
+    val header = obj.optString("report_header_info").ifBlank { obj.optString("reportHeaderInfo") }
+    val footer = obj.optString("report_footer_note").ifBlank { obj.optString("reportFooterNote", "Gracias por su preferencia") }
+    return ServerBusinessConfigDto(
+      businessName = bizName,
+      ownerName = owner,
+      currencyCode = currCode,
+      currencySymbol = currSymbol,
+      dateFormatPattern = dateFmt,
+      reportHeaderInfo = header,
+      reportFooterNote = footer,
     )
   }
 

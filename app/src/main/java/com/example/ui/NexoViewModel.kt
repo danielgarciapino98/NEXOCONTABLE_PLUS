@@ -97,6 +97,15 @@ sealed interface AuthGateState {
   ) : AuthGateState {
     val isServerLogin: Boolean get() = serverBaseUrl.isNotBlank()
   }
+  data class NeedsServerOnboarding(
+    val serverBaseUrl: String,
+    val currentUsername: String,
+    val currentDisplayName: String,
+    val businessName: String,
+    val ownerName: String,
+    val currencyCode: String,
+    val currencySymbol: String,
+  ) : AuthGateState
   data class Authenticated(
     val username: String,
     val role: String = "ADMIN",
@@ -233,8 +242,10 @@ class NexoViewModel(
       runCatching { repository.syncObservedTime() }
       syncManager?.let { manager ->
         val cfg = runCatching { manager.sessionFlow.first() }.getOrNull()
-        if (cfg != null && cfg.isAuthenticated && !cfg.localStandaloneMode) {
-          manager.startPeriodicSyncIfNeeded()
+        if (cfg != null && cfg.isAuthenticated) {
+          if (!cfg.pendingInitialSetup) {
+            manager.startPeriodicSyncIfNeeded()
+          }
           runCatching { manager.pullAll() }
         }
       }
@@ -334,7 +345,7 @@ class NexoViewModel(
     ?: MutableStateFlow(LicenseReserveState()).asStateFlow()
 
   private val serverStage1Flow: Flow<ServerSyncSnapshot> = if (syncManager == null) {
-    flowOf(ServerSyncSnapshot(session = ServerSessionConfig(localStandaloneMode = true)))
+    flowOf(ServerSyncSnapshot())
   } else {
     val core = combine(
       syncManager.sessionFlow,
@@ -396,7 +407,7 @@ class NexoViewModel(
     val loggedUser = base.second
     val users = base.fifth
     val session = srv.session
-    val inServerMode = syncManager != null && !session.localStandaloneMode
+    val inServerMode = syncManager != null
 
     val authState = if (inServerMode) {
       when {
@@ -406,6 +417,15 @@ class NexoViewModel(
           ownerName = config?.ownerName ?: "Servidor LAN",
           usernameHint = "",
           serverBaseUrl = session.serverBaseUrl,
+        )
+        session.pendingInitialSetup -> AuthGateState.NeedsServerOnboarding(
+          serverBaseUrl = session.serverBaseUrl,
+          currentUsername = session.username,
+          currentDisplayName = session.displayName.ifBlank { session.username },
+          businessName = config?.businessName ?: "",
+          ownerName = config?.ownerName ?: session.displayName,
+          currencyCode = config?.currencyCode ?: "CUP",
+          currencySymbol = config?.currencySymbol ?: "CUP ",
         )
         else -> AuthGateState.Authenticated(
           username = session.username,
@@ -815,20 +835,6 @@ class NexoViewModel(
     }
   }
 
-  fun useLocalStandaloneMode() {
-    val manager = syncManager ?: return
-    viewModelScope.launch {
-      manager.enableLocalStandaloneMode()
-    }
-  }
-
-  fun switchToServerMode() {
-    val manager = syncManager ?: return
-    viewModelScope.launch {
-      manager.exitLocalStandaloneMode()
-    }
-  }
-
   fun disconnectServer() {
     val manager = syncManager ?: return
     viewModelScope.launch {
@@ -856,12 +862,112 @@ class NexoViewModel(
       try {
         if (appState.value.isServerMode && syncManager != null) {
           syncManager.login(username, password)
-            .onSuccess { notify("Bienvenido, ${it.displayName}") }
+            .onSuccess {
+              val needsOnboarding = syncManager.sessionFlow.first().pendingInitialSetup
+              if (needsOnboarding) {
+                notify("Acceso inicial detectado. Configura tu cuenta, negocio y trabajadores.")
+              } else {
+                notify("Bienvenido, ${it.displayName}")
+              }
+            }
             .onFailure { notify(it.message ?: "No se pudo iniciar sesión en el servidor") }
         } else {
           repository.login(username, password)
             .onFailure { notify(it.message ?: "Credenciales inválidas") }
         }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun submitOnboardingAccount(
+    displayName: String,
+    newUsername: String,
+    newPassword: String,
+    onSuccess: () -> Unit = {},
+  ) {
+    val manager = syncManager ?: return
+    if (_isBusy.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        manager.completeOnboardingAccount(displayName, newUsername, newPassword)
+          .onSuccess {
+            notify("Usuario administrador '${it.username}' configurado")
+            onSuccess()
+          }
+          .onFailure { notify(it.message ?: "No se pudo configurar la nueva cuenta") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun submitOnboardingBusiness(
+    businessName: String,
+    ownerName: String,
+    currencyCode: String,
+    currencySymbol: String,
+    reportHeaderInfo: String = "",
+    onSuccess: () -> Unit = {},
+  ) {
+    val manager = syncManager ?: return
+    if (_isBusy.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        manager.saveOnboardingBusiness(
+          businessName = businessName,
+          ownerName = ownerName,
+          currencyCode = currencyCode,
+          currencySymbol = currencySymbol,
+          reportHeaderInfo = reportHeaderInfo,
+        )
+          .onSuccess {
+            notify("Nombre y datos del negocio guardados")
+            onSuccess()
+          }
+          .onFailure { notify(it.message ?: "No se pudo guardar la configuración del negocio") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun addOnboardingWorker(
+    displayName: String,
+    username: String,
+    password: String,
+    roleCode: String,
+    onSuccess: () -> Unit = {},
+  ) {
+    val manager = syncManager ?: return
+    if (_isBusy.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        manager.createOnboardingWorker(displayName, username, password, roleCode)
+          .onSuccess {
+            notify("Trabajador '${displayName.trim()}' agregado al servidor")
+            onSuccess()
+          }
+          .onFailure { notify(it.message ?: "No se pudo crear el trabajador") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun finishServerOnboarding() {
+    val manager = syncManager ?: return
+    if (_isBusy.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        manager.finishOnboarding()
+          .onSuccess { notify("Configuración inicial completada") }
+          .onFailure { notify(it.message ?: "No se pudo finalizar la configuración inicial") }
       } finally {
         _isBusy.value = false
       }
@@ -2399,18 +2505,32 @@ class NexoViewModel(
     viewModelScope.launch {
       _isBusy.value = true
       try {
-        repository.updateBusinessSettings(
-          businessName = businessName,
-          ownerName = ownerName,
-          currencyCode = currencyCode,
-          currencySymbol = currencySymbol,
-          dateFormatPattern = dateFormatPattern,
-          reportHeaderInfo = reportHeaderInfo,
-          reportFooterNote = reportFooterNote,
-          inventoryValuationMethod = inventoryValuationMethod,
-          callerUsername = caller,
-        ).onSuccess { notify("Configuración guardada") }
-          .onFailure { notify(it.message ?: "Error al guardar configuración") }
+        if (appState.value.isServerMode && syncManager != null) {
+          syncManager.updateBusinessConfig(
+            businessName = businessName,
+            ownerName = ownerName,
+            currencyCode = currencyCode,
+            currencySymbol = currencySymbol,
+            dateFormatPattern = dateFormatPattern,
+            reportHeaderInfo = reportHeaderInfo,
+            reportFooterNote = reportFooterNote,
+          )
+            .onSuccess { notify("Configuración guardada") }
+            .onFailure { notify(it.message ?: "Error al guardar configuración") }
+        } else {
+          repository.updateBusinessSettings(
+            businessName = businessName,
+            ownerName = ownerName,
+            currencyCode = currencyCode,
+            currencySymbol = currencySymbol,
+            dateFormatPattern = dateFormatPattern,
+            reportHeaderInfo = reportHeaderInfo,
+            reportFooterNote = reportFooterNote,
+            inventoryValuationMethod = inventoryValuationMethod,
+            callerUsername = caller,
+          ).onSuccess { notify("Configuración guardada") }
+            .onFailure { notify(it.message ?: "Error al guardar configuración") }
+        }
       } finally {
         _isBusy.value = false
       }

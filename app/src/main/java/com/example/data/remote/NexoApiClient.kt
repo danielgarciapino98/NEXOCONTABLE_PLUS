@@ -101,6 +101,42 @@ class NexoApiClient(
     }
   }
 
+  suspend fun getBusinessConfig(
+    baseUrl: String,
+    token: String,
+  ): Result<ServerBusinessConfigDto> = withContext(Dispatchers.IO) {
+    runCatching {
+      val raw = execute("GET", baseUrl, "/business", token = token, bodyJson = null)
+      ServerJsonParser.parseBusinessConfig(raw)
+    }
+  }
+
+  suspend fun updateBusinessConfig(
+    baseUrl: String,
+    token: String,
+    businessName: String,
+    ownerName: String,
+    currencyCode: String,
+    currencySymbol: String,
+    dateFormatPattern: String = "dd/MM/yyyy",
+    reportHeaderInfo: String = "",
+    reportFooterNote: String = "Gracias por su preferencia",
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val body = JSONObject().apply {
+        put("business_name", businessName.trim())
+        put("owner_name", ownerName.trim())
+        put("currency_code", currencyCode.trim().uppercase().ifEmpty { "CUP" })
+        put("currency_symbol", currencySymbol)
+        put("date_format_pattern", dateFormatPattern)
+        put("report_header_info", reportHeaderInfo.trim())
+        put("report_footer_note", reportFooterNote.trim())
+      }.toString()
+      execute("PUT", baseUrl, "/business", token = token, bodyJson = body)
+      Unit
+    }
+  }
+
   suspend fun updateUserRole(
     baseUrl: String,
     token: String,

@@ -6,6 +6,7 @@ import com.example.data.remote.NexoApiClient
 import com.example.data.remote.NexoSyncManager
 import com.example.data.remote.ServerJsonParser
 import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -181,5 +182,241 @@ class ServerClientTest {
     assertEquals("Cancelada", ServerUiLabels.assignmentStatusSpanish("CANCELLED"))
 
     assertEquals(12_000L, NexoSyncManager.AUTO_SYNC_INTERVAL_MS)
+  }
+
+  @Test
+  fun `ServerJsonParser parses initial setup and business config DTOs`() {
+    val health = ServerJsonParser.parseHealth(
+      """{"status":"ok","service":"Nexo","database":"ok","timestamp":1,"products":0,"needs_setup":true,"business_name":"Bodega Nueva"}"""
+    )
+    assertTrue(health.needsSetup)
+    assertEquals("Bodega Nueva", health.businessName)
+
+    val login = ServerJsonParser.parseLogin(
+      """{"access_token":"t1","expires_at":999,"must_change_password":1,"user":{"id":1,"username":"admin","display_name":"Administrador"}}"""
+    )
+    assertTrue(login.user.mustChangePassword)
+
+    val biz = ServerJsonParser.parseBusinessConfig(
+      """{"business_name":"Mi Tienda","owner_name":"Carlos","currency_code":"USD","currency_symbol":"$"}"""
+    )
+    assertEquals("Mi Tienda", biz.businessName)
+    assertEquals("Carlos", biz.ownerName)
+    assertEquals("USD", biz.currencyCode)
+    assertEquals("$", biz.currencySymbol)
+  }
+
+  @Test
+  fun `NexoSyncManager detects admin 12345678 login, completes onboarding, and preserves business name`() = runBlocking {
+    val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<NexoApplication>()
+    val serverPrefs = com.example.data.local.ServerPreferences(app)
+    serverPrefs.disconnectServer()
+
+    val authorizedCalls = mutableListOf<String>()
+    var adminRotated = false
+    var currentBusinessJson: String? = null
+
+    val users = mutableListOf(
+      mutableMapOf<String, Any>("id" to 1L, "username" to "admin", "display_name" to "Administrador", "role" to "OWNER", "password" to "12345678")
+    )
+
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext("/connect") { ex ->
+      val body = """{"service":"Servidor Nexo","api_version":"0.1.0","login_endpoint":"/auth/login","requires_individual_login":true}"""
+      ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(body.toByteArray()) }
+    }
+    server.createContext("/auth/login") { ex ->
+      val req = org.json.JSONObject(ex.requestBody.bufferedReader().readText())
+      val u = req.getString("username")
+      val p = req.getString("password")
+      val found = users.firstOrNull { (it["username"] as String).equals(u, true) && it["password"] == p }
+      if (found == null) {
+        val err = """{"detail":"Credenciales incorrectas"}"""
+        ex.sendResponseHeaders(401, err.toByteArray().size.toLong())
+        ex.responseBody.use { it.write(err.toByteArray()) }
+      } else {
+        val tok = "tok-${found["username"]}"
+        val body = """{"access_token":"$tok","expires_at":9999999999,"user":{"id":${found["id"]},"username":"${found["username"]}","display_name":"${found["display_name"]}"}}"""
+        ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+        ex.responseBody.use { it.write(body.toByteArray()) }
+      }
+    }
+    server.createContext("/auth/me") { ex ->
+      val tok = ex.requestHeaders.getFirst("Authorization")?.removePrefix("Bearer ") ?: ""
+      val uname = tok.removePrefix("tok-")
+      val found = users.firstOrNull { it["username"] == uname } ?: users.first()
+      val body = """{"id":${found["id"]},"username":"${found["username"]}","display_name":"${found["display_name"]}","active":1,"role":"${found["role"]}","permissions":["business.admin","users.manage","roles.manage","catalog.read","cash.operate","reports.read.all"]}"""
+      ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(body.toByteArray()) }
+    }
+    server.createContext("/users") { ex ->
+      val path = ex.requestURI.path
+      if (ex.requestMethod == "PUT" && path.endsWith("/credentials")) {
+        val req = org.json.JSONObject(ex.requestBody.bufferedReader().readText())
+        users.first { it["id"] == 1L }["password"] = req.getString("password")
+        adminRotated = true
+        val body = """{"ok":true}"""
+        ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+        ex.responseBody.use { it.write(body.toByteArray()) }
+      } else if (ex.requestMethod == "POST") {
+        val req = org.json.JSONObject(ex.requestBody.bufferedReader().readText())
+        val newId = (users.maxOf { it["id"] as Long }) + 1L
+        users.add(
+          mutableMapOf(
+            "id" to newId,
+            "username" to req.getString("username"),
+            "display_name" to req.getString("display_name"),
+            "role" to req.getString("role_code"),
+            "password" to req.getString("password"),
+          )
+        )
+        val body = """{"id":$newId,"username":"${req.getString("username")}","role":"${req.getString("role_code")}"}"""
+        ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+        ex.responseBody.use { it.write(body.toByteArray()) }
+      } else {
+        val arr = org.json.JSONArray()
+        users.forEach { u ->
+          arr.put(
+            org.json.JSONObject().apply {
+              put("id", u["id"])
+              put("username", u["username"])
+              put("display_name", u["display_name"])
+              put("role", u["role"])
+              put("active", 1)
+            }
+          )
+        }
+        val body = arr.toString()
+        ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+        ex.responseBody.use { it.write(body.toByteArray()) }
+      }
+    }
+    server.createContext("/roles") { ex ->
+      val body = """[{"id":1,"code":"OWNER","name":"Dueño","description":"","is_system":1,"permissions":["business.admin"]},{"id":4,"code":"SELLER","name":"Vendedor","description":"","is_system":1,"permissions":["sales.create"]}]"""
+      ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(body.toByteArray()) }
+    }
+    server.createContext("/permissions") { ex ->
+      val body = "[]"
+      ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(body.toByteArray()) }
+    }
+    server.createContext("/products") { ex ->
+      val body = "[]"
+      ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(body.toByteArray()) }
+    }
+    server.createContext("/inventory/warehouse") { ex ->
+      ex.sendResponseHeaders(200, 2)
+      ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.createContext("/inventory/mine") { ex ->
+      ex.sendResponseHeaders(200, 2)
+      ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.createContext("/inventory/assignments") { ex ->
+      ex.sendResponseHeaders(200, 2)
+      ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.createContext("/sales") { ex ->
+      ex.sendResponseHeaders(200, 2)
+      ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.createContext("/expenses") { ex ->
+      ex.sendResponseHeaders(200, 2)
+      ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.createContext("/reports/overview") { ex ->
+      val body = """{"products":0,"warehouse_units":0,"seller_units":0,"active_sellers":0,"open_shifts":0,"active_registers":1}"""
+      ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(body.toByteArray()) }
+    }
+    server.createContext("/cash/registers") { ex ->
+      if (ex.requestMethod == "POST" && ex.requestURI.path.contains("/users/")) {
+        authorizedCalls.add(ex.requestURI.path)
+        ex.sendResponseHeaders(200, 11)
+        ex.responseBody.use { it.write("""{"ok":true}""".toByteArray()) }
+      } else {
+        val body = """[{"id":1,"name":"Caja principal","location":"","opening_float_cents":0,"current_balance_cents":0,"active":1}]"""
+        ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+        ex.responseBody.use { it.write(body.toByteArray()) }
+      }
+    }
+    server.createContext("/business") { ex ->
+      if (ex.requestMethod == "PUT") {
+        currentBusinessJson = ex.requestBody.bufferedReader().readText()
+        ex.sendResponseHeaders(200, 11)
+        ex.responseBody.use { it.write("""{"ok":true}""".toByteArray()) }
+      } else {
+        val body = currentBusinessJson ?: """{"business_name":""}"""
+        ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+        ex.responseBody.use { it.write(body.toByteArray()) }
+      }
+    }
+    server.start()
+
+    try {
+      val baseUrl = "http://127.0.0.1:${server.address.port}"
+      val manager = NexoSyncManager(
+        apiClient = NexoApiClient(),
+        lanDiscovery = com.example.data.remote.LanServerDiscovery(),
+        serverPreferences = serverPrefs,
+        repository = app.container.repository,
+      )
+
+      manager.probeAndPair(baseUrl).getOrThrow()
+      manager.login("admin", "12345678").getOrThrow()
+
+      val afterBootstrapLogin = serverPrefs.getConfig()
+      assertTrue(afterBootstrapLogin.pendingInitialSetup)
+      assertEquals("admin", afterBootstrapLogin.username)
+
+      val newOwner = manager.completeOnboardingAccount(
+        displayName = "Carlos Pérez",
+        newUsername = "carlos",
+        newPassword = "MiClaveSegura99",
+      ).getOrThrow()
+      assertEquals("carlos", newOwner.username)
+      assertTrue(adminRotated)
+
+      val afterAccountCfg = serverPrefs.getConfig()
+      assertEquals("carlos", afterAccountCfg.username)
+      assertTrue(afterAccountCfg.pendingInitialSetup)
+
+      manager.saveOnboardingBusiness(
+        businessName = "Bodega El Sol",
+        ownerName = "Carlos Pérez",
+        currencyCode = "CUP",
+        currencySymbol = "CUP ",
+      ).getOrThrow()
+
+      val worker = manager.createOnboardingWorker(
+        displayName = "Ana Ventas",
+        username = "ana",
+        password = "AnaPassword123",
+        roleCode = "SELLER",
+      ).getOrThrow()
+      assertEquals("ana", worker?.username)
+      assertTrue(authorizedCalls.contains("/cash/registers/1/users/${newOwner.id}"))
+      assertTrue(authorizedCalls.contains("/cash/registers/1/users/${worker?.id}"))
+
+      manager.finishOnboarding().getOrThrow()
+      manager.stopPeriodicSync()
+
+      val finalSession = serverPrefs.getConfig()
+      assertFalse(finalSession.pendingInitialSetup)
+      assertTrue(finalSession.isSetupCompletedFor(baseUrl))
+
+      // Re-login with the newly created owner should skip onboarding and keep business name.
+      manager.logout()
+      manager.login("carlos", "MiClaveSegura99").getOrThrow()
+      manager.stopPeriodicSync()
+      assertFalse(serverPrefs.getConfig().pendingInitialSetup)
+      assertEquals("Bodega El Sol", app.container.repository.businessConfigFlow.first()?.businessName)
+    } finally {
+      serverPrefs.disconnectServer()
+      server.stop(0)
+    }
   }
 }

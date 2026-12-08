@@ -29,10 +29,15 @@ data class ServerSessionConfig(
   val activeRegisterId: Long? = null,
   val activeShiftOpenedAt: Long = 0L,
   val activeShiftOpeningCashCents: Long = 0L,
-  val localStandaloneMode: Boolean = false,
+  val pendingInitialSetup: Boolean = false,
+  val completedSetupUrls: Set<String> = emptySet(),
 ) {
   val isPaired: Boolean get() = serverBaseUrl.isNotBlank()
   val isAuthenticated: Boolean get() = isPaired && authToken.isNotBlank() && username.isNotBlank()
+  fun isSetupCompletedFor(url: String): Boolean {
+    val clean = url.trim().trimEnd('/')
+    return clean.isNotBlank() && clean in completedSetupUrls
+  }
 }
 
 class ServerPreferences(private val context: Context) {
@@ -50,7 +55,8 @@ class ServerPreferences(private val context: Context) {
   private val keyActiveShiftOpeningCash = longPreferencesKey("active_shift_opening_cash")
   private val keyDeviceId = stringPreferencesKey("device_id")
   private val keyPendingOpsJson = stringPreferencesKey("pending_sync_ops_json")
-  private val keyLocalStandalone = booleanPreferencesKey("local_standalone_mode")
+  private val keyPendingInitialSetup = booleanPreferencesKey("pending_initial_setup")
+  private val keyCompletedSetupUrlsJson = stringPreferencesKey("completed_setup_urls_json")
 
   val configFlow: Flow<ServerSessionConfig> = context.serverDataStore.data.map { prefs ->
     val perms = runCatching {
@@ -62,6 +68,15 @@ class ServerPreferences(private val context: Context) {
         }
       }
     }.getOrDefault(emptyList())
+    val completedUrls = runCatching {
+      val arr = JSONArray(prefs[keyCompletedSetupUrlsJson] ?: "[]")
+      buildSet {
+        for (i in 0 until arr.length()) {
+          val u = arr.optString(i).trim().trimEnd('/')
+          if (u.isNotBlank()) add(u)
+        }
+      }
+    }.getOrDefault(emptySet())
     val shiftId = (prefs[keyActiveShiftId] ?: 0L).takeIf { it > 0L }
     val regId = (prefs[keyActiveRegisterId] ?: 0L).takeIf { it > 0L }
     ServerSessionConfig(
@@ -77,7 +92,8 @@ class ServerPreferences(private val context: Context) {
       activeRegisterId = regId,
       activeShiftOpenedAt = prefs[keyActiveShiftOpenedAt] ?: 0L,
       activeShiftOpeningCashCents = prefs[keyActiveShiftOpeningCash] ?: 0L,
-      localStandaloneMode = prefs[keyLocalStandalone] ?: false,
+      pendingInitialSetup = prefs[keyPendingInitialSetup] ?: false,
+      completedSetupUrls = completedUrls,
     )
   }
 
@@ -98,24 +114,31 @@ class ServerPreferences(private val context: Context) {
   suspend fun setServerBaseUrl(baseUrl: String) {
     context.serverDataStore.edit { prefs ->
       prefs[keyServerUrl] = baseUrl.trim().trimEnd('/')
-      prefs[keyLocalStandalone] = false
     }
   }
 
-  suspend fun setLocalStandaloneMode(enabled: Boolean) {
+  suspend fun setPendingInitialSetup(pending: Boolean) {
     context.serverDataStore.edit { prefs ->
-      prefs[keyLocalStandalone] = enabled
-      if (enabled) {
-        prefs.remove(keyServerUrl)
-        prefs.remove(keyAuthToken)
-        prefs.remove(keyUserId)
-        prefs.remove(keyUsername)
-        prefs.remove(keyDisplayName)
-        prefs.remove(keyUserRole)
-        prefs.remove(keyPermissionsJson)
-        prefs.remove(keyLastSyncMs)
-        prefs.remove(keyActiveShiftId)
-        prefs.remove(keyActiveRegisterId)
+      prefs[keyPendingInitialSetup] = pending
+    }
+  }
+
+  suspend fun markServerSetupCompleted(baseUrl: String) {
+    val clean = baseUrl.trim().trimEnd('/')
+    context.serverDataStore.edit { prefs ->
+      prefs[keyPendingInitialSetup] = false
+      if (clean.isNotBlank()) {
+        val current = runCatching {
+          val arr = JSONArray(prefs[keyCompletedSetupUrlsJson] ?: "[]")
+          buildSet {
+            for (i in 0 until arr.length()) {
+              val item = arr.optString(i).trim().trimEnd('/')
+              if (item.isNotBlank()) add(item)
+            }
+          }
+        }.getOrDefault(emptySet())
+        val updated = current + clean
+        prefs[keyCompletedSetupUrlsJson] = JSONArray().apply { updated.forEach { put(it) } }.toString()
       }
     }
   }
@@ -186,6 +209,7 @@ class ServerPreferences(private val context: Context) {
       prefs.remove(keyActiveRegisterId)
       prefs.remove(keyActiveShiftOpenedAt)
       prefs.remove(keyActiveShiftOpeningCash)
+      prefs.remove(keyPendingInitialSetup)
     }
   }
 
@@ -204,7 +228,7 @@ class ServerPreferences(private val context: Context) {
       prefs.remove(keyActiveShiftOpenedAt)
       prefs.remove(keyActiveShiftOpeningCash)
       prefs.remove(keyPendingOpsJson)
-      prefs[keyLocalStandalone] = false
+      prefs.remove(keyPendingInitialSetup)
     }
   }
 

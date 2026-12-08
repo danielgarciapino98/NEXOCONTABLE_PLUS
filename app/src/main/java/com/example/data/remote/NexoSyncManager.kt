@@ -89,6 +89,9 @@ class NexoSyncManager(
   private val _lastSyncError = MutableStateFlow<String?>(null)
   val lastSyncError: StateFlow<String?> = _lastSyncError.asStateFlow()
 
+  @Volatile
+  private var lastBootstrapPassword: String? = null
+
   val pendingOpsFlow: Flow<List<PendingSyncOperation>> = serverPreferences.pendingOperationsFlow
 
   fun startPeriodicSyncIfNeeded() {
@@ -96,7 +99,7 @@ class NexoSyncManager(
     periodicJob = scope.launch {
       while (isActive) {
         val cfg = serverPreferences.getConfig()
-        if (cfg.isAuthenticated && !cfg.localStandaloneMode) {
+        if (cfg.isAuthenticated && !cfg.pendingInitialSetup) {
           pullIncrementalOrFull()
         }
         delay(AUTO_SYNC_INTERVAL_MS)
@@ -144,24 +147,15 @@ class NexoSyncManager(
       )
     }
     serverPreferences.setServerBaseUrl(normalized)
-    repository.ensureServerBusinessConfig(info.service.ifBlank { "Nexo Contable Pro" }, "Administrador")
+    val advertisedBizName = info.businessName?.takeIf { it.isNotBlank() }
+    repository.ensureServerBusinessConfig(
+      businessName = advertisedBizName ?: "Nexo Contable Pro",
+      ownerName = "Administrador",
+      forceOverwrite = advertisedBizName != null,
+    )
     _connectionStatus.value = ServerConnectionStatus.ONLINE
     _lastSyncError.value = null
     info
-  }
-
-  suspend fun enableLocalStandaloneMode() {
-    stopPeriodicSync()
-    serverPreferences.setLocalStandaloneMode(true)
-    _connectionStatus.value = ServerConnectionStatus.DISCONNECTED
-    _lastSyncError.value = null
-  }
-
-  suspend fun exitLocalStandaloneMode() {
-    stopPeriodicSync()
-    serverPreferences.setLocalStandaloneMode(false)
-    _connectionStatus.value = ServerConnectionStatus.DISCONNECTED
-    _lastSyncError.value = null
   }
 
   suspend fun login(username: String, password: String): Result<ServerUserDto> = runCatching {
@@ -173,6 +167,26 @@ class NexoSyncManager(
       throw err
     }
     val me = apiClient.getMe(cfg.serverBaseUrl, loginRes.accessToken).getOrThrow()
+    val initialUsers = if (hasPerm(me.permissions, "users.manage")) {
+      apiClient.getUsers(cfg.serverBaseUrl, loginRes.accessToken).getOrNull()
+    } else null
+
+    val isInitialBootstrap =
+      loginRes.user.mustChangePassword ||
+        me.mustChangePassword ||
+        (me.username.equals("admin", ignoreCase = true) && password == "12345678") ||
+        (me.username.equals("admin", ignoreCase = true) &&
+          !cfg.isSetupCompletedFor(cfg.serverBaseUrl) &&
+          (initialUsers == null || initialUsers.size <= 1))
+
+    if (isInitialBootstrap) {
+      lastBootstrapPassword = password
+      serverPreferences.setPendingInitialSetup(true)
+    } else {
+      lastBootstrapPassword = null
+      serverPreferences.setPendingInitialSetup(false)
+    }
+
     serverPreferences.saveAuthSession(
       token = loginRes.accessToken,
       userId = me.id,
@@ -181,7 +195,7 @@ class NexoSyncManager(
       role = me.role,
       permissions = me.permissions,
     )
-    repository.ensureServerBusinessConfig("Nexo Contable Pro", me.displayName)
+    repository.ensureServerBusinessConfig("Nexo Contable Pro", me.displayName, forceOverwrite = false)
     repository.syncServerSessionUser(me.username, me.displayName, me.role)
 
     val updatedCfg = serverPreferences.getConfig()
@@ -197,13 +211,16 @@ class NexoSyncManager(
 
     _connectionStatus.value = ServerConnectionStatus.ONLINE
     _lastSyncError.value = null
-    startPeriodicSyncIfNeeded()
+    if (!isInitialBootstrap) {
+      startPeriodicSyncIfNeeded()
+    }
     pullAll()
     me
   }
 
   suspend fun logout() {
     stopPeriodicSync()
+    lastBootstrapPassword = null
     serverPreferences.clearAuthSession()
     repository.clearServerSessionUser()
     _myAssignedStock.value = emptyMap()
@@ -220,6 +237,7 @@ class NexoSyncManager(
 
   suspend fun disconnectServer() {
     stopPeriodicSync()
+    lastBootstrapPassword = null
     serverPreferences.disconnectServer()
     repository.clearServerSessionUser()
     _myAssignedStock.value = emptyMap()
@@ -240,7 +258,7 @@ class NexoSyncManager(
 
   suspend fun pullAll(): Result<Unit> = runCatching {
     val cfg = serverPreferences.getConfig()
-    if (!cfg.isAuthenticated || cfg.localStandaloneMode) return@runCatching
+    if (!cfg.isAuthenticated) return@runCatching
     _isSyncing.value = true
     try {
       flushPendingOperationsInternal(cfg)
@@ -349,6 +367,21 @@ class NexoSyncManager(
         _serverAssignments.value = emptyList()
       }
 
+      apiClient.getBusinessConfig(cfg.serverBaseUrl, cfg.authToken).onSuccess { remoteBiz ->
+        if (remoteBiz.businessName.isNotBlank()) {
+          repository.ensureServerBusinessConfig(
+            businessName = remoteBiz.businessName,
+            ownerName = remoteBiz.ownerName.ifBlank { me.displayName },
+            currencyCode = remoteBiz.currencyCode,
+            currencySymbol = remoteBiz.currencySymbol,
+            dateFormatPattern = remoteBiz.dateFormatPattern,
+            reportHeaderInfo = remoteBiz.reportHeaderInfo,
+            reportFooterNote = remoteBiz.reportFooterNote,
+            forceOverwrite = true,
+          )
+        }
+      }
+
       serverPreferences.setLastSyncMs(System.currentTimeMillis())
       _connectionStatus.value = ServerConnectionStatus.ONLINE
       _lastSyncError.value = null
@@ -365,7 +398,7 @@ class NexoSyncManager(
 
   private suspend fun pullIncrementalOrFull() {
     val cfg = serverPreferences.getConfig()
-    if (!cfg.isAuthenticated || cfg.localStandaloneMode) return
+    if (!cfg.isAuthenticated || cfg.pendingInitialSetup) return
     if (cfg.lastSyncMs <= 0L) {
       pullAll()
       return
@@ -892,5 +925,219 @@ class NexoSyncManager(
         _serverRoles.value = it
       }
     }
+  }
+
+  suspend fun completeOnboardingAccount(
+    displayName: String,
+    newUsername: String,
+    newPassword: String,
+    currentAdminPassword: String = "",
+  ): Result<ServerUserDto> = runCatching {
+    val cfg = serverPreferences.getConfig()
+    if (!cfg.isAuthenticated) throw IllegalStateException("Debes iniciar sesión primero en el servidor.")
+    val cleanDisplay = displayName.trim()
+    val cleanUser = newUsername.trim().lowercase()
+    if (cleanDisplay.isBlank()) throw IllegalArgumentException("Ingresa tu nombre completo.")
+    if (cleanUser.length < 3) throw IllegalArgumentException("El usuario debe tener al menos 3 caracteres.")
+    if (cleanUser.any { it.isWhitespace() }) throw IllegalArgumentException("El usuario no puede contener espacios.")
+    if (newPassword.length < 8) throw IllegalArgumentException("La contraseña debe tener al menos 8 caracteres.")
+    if (newPassword == "12345678") throw IllegalArgumentException("Elige una contraseña distinta a 12345678.")
+
+    val bootstrapPwd = currentAdminPassword.ifBlank { lastBootstrapPassword ?: "12345678" }
+    val updatedUser: ServerUserDto
+
+    if (cleanUser.equals(cfg.username, ignoreCase = true)) {
+      apiClient.changeOwnPassword(cfg.serverBaseUrl, cfg.authToken, bootstrapPwd, newPassword).getOrThrow()
+      val refreshedLogin = apiClient.login(cfg.serverBaseUrl, cleanUser, newPassword).getOrThrow()
+      val refreshedMe = apiClient.getMe(cfg.serverBaseUrl, refreshedLogin.accessToken).getOrThrow()
+      serverPreferences.saveAuthSession(
+        token = refreshedLogin.accessToken,
+        userId = refreshedMe.id,
+        username = refreshedMe.username,
+        displayName = refreshedMe.displayName,
+        role = refreshedMe.role,
+        permissions = refreshedMe.permissions,
+      )
+      repository.syncServerSessionUser(refreshedMe.username, refreshedMe.displayName, refreshedMe.role)
+      updatedUser = refreshedMe
+    } else {
+      val roles = _serverRoles.value.ifEmpty {
+        apiClient.getRoles(cfg.serverBaseUrl, cfg.authToken).getOrDefault(emptyList())
+      }
+      val ownerRoleCode = when {
+        roles.any { it.code.equals("OWNER", ignoreCase = true) } -> "OWNER"
+        roles.any { it.code.equals("ADMIN", ignoreCase = true) } -> "ADMIN"
+        else -> "OWNER"
+      }
+      apiClient.createUser(
+        baseUrl = cfg.serverBaseUrl,
+        token = cfg.authToken,
+        username = cleanUser,
+        displayName = cleanDisplay,
+        password = newPassword,
+        roleCode = ownerRoleCode,
+      ).getOrThrow()
+
+      val newLogin = apiClient.login(cfg.serverBaseUrl, cleanUser, newPassword).getOrThrow()
+      val newMe = apiClient.getMe(cfg.serverBaseUrl, newLogin.accessToken).getOrThrow()
+
+      // Retire default initial admin/12345678 credential if we just created a new owner account.
+      if (cfg.username.equals("admin", ignoreCase = true)) {
+        val randomPwd = "Nexo-${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val rotated = if (cfg.userId > 0L) {
+          apiClient.resetUserCredentials(cfg.serverBaseUrl, newLogin.accessToken, cfg.userId, randomPwd).isSuccess
+        } else false
+        if (!rotated) {
+          runCatching {
+            apiClient.changeOwnPassword(cfg.serverBaseUrl, cfg.authToken, bootstrapPwd, randomPwd)
+          }
+        }
+      }
+
+      serverPreferences.saveAuthSession(
+        token = newLogin.accessToken,
+        userId = newMe.id,
+        username = newMe.username,
+        displayName = newMe.displayName,
+        role = newMe.role,
+        permissions = newMe.permissions,
+      )
+      repository.syncServerSessionUser(newMe.username, newMe.displayName, newMe.role)
+
+      // Ensure the new owner/admin is authorized on active cash registers to open/close shifts.
+      apiClient.getCashRegisters(cfg.serverBaseUrl, newLogin.accessToken).onSuccess { regs ->
+        _cashRegisters.value = regs
+        regs.filter { it.isActive }.forEach { reg ->
+          runCatching {
+            apiClient.authorizeUserOnRegister(cfg.serverBaseUrl, newLogin.accessToken, reg.id, newMe.id)
+          }
+        }
+      }
+
+      updatedUser = newMe
+    }
+
+    lastBootstrapPassword = newPassword
+    val latestCfg = serverPreferences.getConfig()
+    apiClient.getUsers(latestCfg.serverBaseUrl, latestCfg.authToken).onSuccess { users ->
+      _serverUsers.value = users
+      repository.upsertSyncedUsers(users)
+    }
+    updatedUser
+  }
+
+  suspend fun saveOnboardingBusiness(
+    businessName: String,
+    ownerName: String,
+    currencyCode: String,
+    currencySymbol: String,
+    reportHeaderInfo: String = "",
+  ): Result<Unit> = updateBusinessConfig(
+    businessName = businessName,
+    ownerName = ownerName,
+    currencyCode = currencyCode,
+    currencySymbol = currencySymbol,
+    dateFormatPattern = "dd/MM/yyyy",
+    reportHeaderInfo = reportHeaderInfo,
+    reportFooterNote = "Gracias por su preferencia",
+  )
+
+  suspend fun updateBusinessConfig(
+    businessName: String,
+    ownerName: String,
+    currencyCode: String,
+    currencySymbol: String,
+    dateFormatPattern: String = "dd/MM/yyyy",
+    reportHeaderInfo: String = "",
+    reportFooterNote: String = "Gracias por su preferencia",
+  ): Result<Unit> = runCatching {
+    val cleanBiz = businessName.trim()
+    val cleanOwner = ownerName.trim()
+    if (cleanBiz.isBlank()) throw IllegalArgumentException("Ingresa el nombre del negocio.")
+    if (cleanOwner.isBlank()) throw IllegalArgumentException("Ingresa el nombre del propietario o responsable.")
+
+    repository.ensureServerBusinessConfig(
+      businessName = cleanBiz,
+      ownerName = cleanOwner,
+      currencyCode = currencyCode,
+      currencySymbol = currencySymbol,
+      dateFormatPattern = dateFormatPattern,
+      reportHeaderInfo = reportHeaderInfo,
+      reportFooterNote = reportFooterNote,
+      forceOverwrite = true,
+    )
+
+    val cfg = serverPreferences.getConfig()
+    if (cfg.isAuthenticated) {
+      val remoteRes = apiClient.updateBusinessConfig(
+        baseUrl = cfg.serverBaseUrl,
+        token = cfg.authToken,
+        businessName = cleanBiz,
+        ownerName = cleanOwner,
+        currencyCode = currencyCode,
+        currencySymbol = currencySymbol,
+        dateFormatPattern = dateFormatPattern,
+        reportHeaderInfo = reportHeaderInfo,
+        reportFooterNote = reportFooterNote,
+      )
+      remoteRes.onFailure { err ->
+        // Older PC server builds may not expose PUT /business yet; keep local business config without blocking.
+        if (err !is ApiHttpException || (err.statusCode != 404 && err.statusCode != 405)) {
+          throw err
+        }
+      }
+    }
+  }
+
+  suspend fun createOnboardingWorker(
+    displayName: String,
+    username: String,
+    password: String,
+    roleCode: String,
+  ): Result<ServerUserDto?> = runCatching {
+    val cfg = serverPreferences.getConfig()
+    if (!cfg.isAuthenticated) throw IllegalStateException("Sesión no válida.")
+    val cleanDisplay = displayName.trim()
+    val cleanUsername = username.trim().lowercase()
+    if (cleanDisplay.isBlank()) throw IllegalArgumentException("Ingresa el nombre del trabajador.")
+    if (cleanUsername.length < 3) throw IllegalArgumentException("El usuario debe tener al menos 3 caracteres.")
+    if (cleanUsername.any { it.isWhitespace() }) throw IllegalArgumentException("El usuario no puede tener espacios.")
+    if (password.length < 8) throw IllegalArgumentException("La contraseña del trabajador debe tener al menos 8 caracteres.")
+
+    apiClient.createUser(
+      baseUrl = cfg.serverBaseUrl,
+      token = cfg.authToken,
+      username = cleanUsername,
+      displayName = cleanDisplay,
+      password = password,
+      roleCode = roleCode,
+    ).getOrThrow()
+
+    val users = apiClient.getUsers(cfg.serverBaseUrl, cfg.authToken).getOrDefault(emptyList())
+    _serverUsers.value = users
+    repository.upsertSyncedUsers(users)
+
+    val created = users.firstOrNull { it.username.equals(cleanUsername, ignoreCase = true) }
+    if (created != null) {
+      val regs = _cashRegisters.value.ifEmpty {
+        apiClient.getCashRegisters(cfg.serverBaseUrl, cfg.authToken).getOrDefault(emptyList()).also {
+          _cashRegisters.value = it
+        }
+      }
+      regs.filter { it.isActive }.forEach { reg ->
+        runCatching {
+          apiClient.authorizeUserOnRegister(cfg.serverBaseUrl, cfg.authToken, reg.id, created.id)
+        }
+      }
+    }
+    created
+  }
+
+  suspend fun finishOnboarding(): Result<Unit> = runCatching {
+    val cfg = serverPreferences.getConfig()
+    serverPreferences.markServerSetupCompleted(cfg.serverBaseUrl)
+    lastBootstrapPassword = null
+    startPeriodicSyncIfNeeded()
+    pullAll()
   }
 }

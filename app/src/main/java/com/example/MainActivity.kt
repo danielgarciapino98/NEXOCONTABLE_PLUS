@@ -82,6 +82,7 @@ import com.example.ui.screens.LicenseGateScreen
 import com.example.ui.screens.ManagementScreen
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.SalesScreen
+import com.example.ui.screens.ServerOnboardingScreen
 import com.example.ui.screens.ShiftCloseScreen
 import com.example.ui.theme.NexoContableTheme
 import kotlinx.coroutines.flow.collectLatest
@@ -262,9 +263,27 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
             discoveredServers = state.discoveredServers,
             onScanLanServers = viewModel::scanLanServers,
             onPairWithServer = viewModel::pairWithServer,
-            onUseLocalStandaloneMode = viewModel::useLocalStandaloneMode,
             onDisconnectServer = viewModel::disconnectServer,
-            onSwitchToServerMode = viewModel::switchToServerMode,
+          )
+        }
+      }
+    }
+
+    is AuthGateState.NeedsServerOnboarding -> {
+      Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets.safeDrawing,
+      ) { innerPadding ->
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+          ServerOnboardingScreen(
+            onboardingState = auth,
+            serverUsers = state.serverUsers,
+            isBusy = isBusy,
+            onSubmitAccount = viewModel::submitOnboardingAccount,
+            onSubmitBusiness = viewModel::submitOnboardingBusiness,
+            onAddWorker = viewModel::addOnboardingWorker,
+            onFinishOnboarding = viewModel::finishServerOnboarding,
+            onLogout = viewModel::logout,
           )
         }
       }
