@@ -233,10 +233,8 @@ class NexoViewModel(
       runCatching { repository.syncObservedTime() }
       syncManager?.let { manager ->
         val cfg = runCatching { manager.sessionFlow.first() }.getOrNull()
-        if (cfg != null && cfg.isAuthenticated) {
-          if (!cfg.pendingInitialSetup) {
-            manager.startPeriodicSyncIfNeeded()
-          }
+        if (cfg != null && cfg.isAuthenticated && !cfg.pendingInitialSetup) {
+          manager.startPeriodicSyncIfNeeded()
           runCatching { manager.pullAll() }
         }
       }

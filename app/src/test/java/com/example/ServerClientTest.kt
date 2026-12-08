@@ -207,22 +207,55 @@ class ServerClientTest {
   }
 
   @Test
-  fun `NexoSyncManager detects admin 12345678 login, completes onboarding, and preserves business name`() = runBlocking {
+  fun `NexoSyncManager handles must_change_password 403 server lock cleanly and completes onboarding`() = runBlocking {
     val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<NexoApplication>()
     val serverPrefs = com.example.data.local.ServerPreferences(app)
     serverPrefs.disconnectServer()
 
     val authorizedCalls = mutableListOf<String>()
+    val forbiddenCalls = mutableListOf<String>()
     var adminRotated = false
     var currentBusinessJson: String? = null
 
     val users = mutableListOf(
-      mutableMapOf<String, Any>("id" to 1L, "username" to "admin", "display_name" to "Administrador", "role" to "OWNER", "password" to "12345678")
+      mutableMapOf<String, Any>(
+        "id" to 1L,
+        "username" to "admin",
+        "display_name" to "Administrador",
+        "role" to "OWNER",
+        "password" to "12345678",
+        "must_change_password" to true,
+      )
     )
+    var tokenSeq = 1
+    val activeTokens = mutableMapOf<String, MutableMap<String, Any>>()
+
+    fun userForToken(ex: com.sun.net.httpserver.HttpExchange): MutableMap<String, Any>? {
+      val tok = ex.requestHeaders.getFirst("Authorization")?.removePrefix("Bearer ")?.trim().orEmpty()
+      return activeTokens[tok]
+    }
+
+    fun requireUnlocked(ex: com.sun.net.httpserver.HttpExchange): MutableMap<String, Any>? {
+      val u = userForToken(ex)
+      if (u == null) {
+        val err = """{"detail":"Sesión inválida o vencida"}"""
+        ex.sendResponseHeaders(401, err.toByteArray().size.toLong())
+        ex.responseBody.use { it.write(err.toByteArray()) }
+        return null
+      }
+      if (u["must_change_password"] == true) {
+        forbiddenCalls.add("${ex.requestMethod} ${ex.requestURI.path}")
+        val err = """{"detail":"Debes cambiar la contraseña inicial antes de operar"}"""
+        ex.sendResponseHeaders(403, err.toByteArray().size.toLong())
+        ex.responseBody.use { it.write(err.toByteArray()) }
+        return null
+      }
+      return u
+    }
 
     val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     server.createContext("/connect") { ex ->
-      val body = """{"service":"Servidor Nexo","api_version":"0.1.0","login_endpoint":"/auth/login","requires_individual_login":true}"""
+      val body = """{"service":"Servidor Nexo","api_version":"0.1.0","login_endpoint":"/auth/login","requires_individual_login":true,"needs_setup":true}"""
       ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
       ex.responseBody.use { it.write(body.toByteArray()) }
     }
@@ -236,21 +269,54 @@ class ServerClientTest {
         ex.sendResponseHeaders(401, err.toByteArray().size.toLong())
         ex.responseBody.use { it.write(err.toByteArray()) }
       } else {
-        val tok = "tok-${found["username"]}"
-        val body = """{"access_token":"$tok","expires_at":9999999999,"user":{"id":${found["id"]},"username":"${found["username"]}","display_name":"${found["display_name"]}"}}"""
+        val tok = "tok-${found["username"]}-${tokenSeq++}"
+        activeTokens[tok] = found
+        val mustChange = found["must_change_password"] == true
+        val body = """{"access_token":"$tok","expires_at":9999999999,"must_change_password":$mustChange,"user":{"id":${found["id"]},"username":"${found["username"]}","display_name":"${found["display_name"]}","must_change_password":$mustChange}}"""
         ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
         ex.responseBody.use { it.write(body.toByteArray()) }
       }
     }
     server.createContext("/auth/me") { ex ->
-      val tok = ex.requestHeaders.getFirst("Authorization")?.removePrefix("Bearer ") ?: ""
-      val uname = tok.removePrefix("tok-")
-      val found = users.firstOrNull { it["username"] == uname } ?: users.first()
-      val body = """{"id":${found["id"]},"username":"${found["username"]}","display_name":"${found["display_name"]}","active":1,"role":"${found["role"]}","permissions":["business.admin","users.manage","roles.manage","catalog.read","cash.operate","reports.read.all"]}"""
-      ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
-      ex.responseBody.use { it.write(body.toByteArray()) }
+      val found = userForToken(ex)
+      if (found == null) {
+        val err = """{"detail":"Sesión inválida"}"""
+        ex.sendResponseHeaders(401, err.toByteArray().size.toLong())
+        ex.responseBody.use { it.write(err.toByteArray()) }
+      } else {
+        val mustChange = found["must_change_password"] == true
+        val body = """{"id":${found["id"]},"username":"${found["username"]}","display_name":"${found["display_name"]}","active":1,"role":"${found["role"]}","must_change_password":$mustChange,"permissions":["business.admin","users.manage","roles.manage","catalog.read","cash.operate","reports.read.all"]}"""
+        ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+        ex.responseBody.use { it.write(body.toByteArray()) }
+      }
+    }
+    server.createContext("/auth/change-password") { ex ->
+      val found = userForToken(ex)
+      if (found == null) {
+        val err = """{"detail":"Sesión inválida"}"""
+        ex.sendResponseHeaders(401, err.toByteArray().size.toLong())
+        ex.responseBody.use { it.write(err.toByteArray()) }
+      } else {
+        val req = org.json.JSONObject(ex.requestBody.bufferedReader().readText())
+        val curPwd = req.optString("current_password")
+        val newPwd = req.optString("new_password")
+        if (found["password"] != curPwd) {
+          val err = """{"detail":"Contraseña actual incorrecta"}"""
+          ex.sendResponseHeaders(400, err.toByteArray().size.toLong())
+          ex.responseBody.use { it.write(err.toByteArray()) }
+        } else {
+          found["password"] = newPwd
+          found["must_change_password"] = false
+          // Simulate server invalidating old tokens on password change
+          activeTokens.entries.removeIf { it.value["id"] == found["id"] }
+          val body = """{"ok":true}"""
+          ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+          ex.responseBody.use { it.write(body.toByteArray()) }
+        }
+      }
     }
     server.createContext("/users") { ex ->
+      requireUnlocked(ex) ?: return@createContext
       val path = ex.requestURI.path
       if (ex.requestMethod == "PUT" && path.endsWith("/credentials")) {
         val req = org.json.JSONObject(ex.requestBody.bufferedReader().readText())
@@ -269,6 +335,7 @@ class ServerClientTest {
             "display_name" to req.getString("display_name"),
             "role" to req.getString("role_code"),
             "password" to req.getString("password"),
+            "must_change_password" to false,
           )
         )
         val body = """{"id":$newId,"username":"${req.getString("username")}","role":"${req.getString("role_code")}"}"""
@@ -293,46 +360,56 @@ class ServerClientTest {
       }
     }
     server.createContext("/roles") { ex ->
+      requireUnlocked(ex) ?: return@createContext
       val body = """[{"id":1,"code":"OWNER","name":"Dueño","description":"","is_system":1,"permissions":["business.admin"]},{"id":4,"code":"SELLER","name":"Vendedor","description":"","is_system":1,"permissions":["sales.create"]}]"""
       ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
       ex.responseBody.use { it.write(body.toByteArray()) }
     }
     server.createContext("/permissions") { ex ->
+      requireUnlocked(ex) ?: return@createContext
       val body = "[]"
       ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
       ex.responseBody.use { it.write(body.toByteArray()) }
     }
     server.createContext("/products") { ex ->
+      requireUnlocked(ex) ?: return@createContext
       val body = "[]"
       ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
       ex.responseBody.use { it.write(body.toByteArray()) }
     }
     server.createContext("/inventory/warehouse") { ex ->
+      requireUnlocked(ex) ?: return@createContext
       ex.sendResponseHeaders(200, 2)
       ex.responseBody.use { it.write("[]".toByteArray()) }
     }
     server.createContext("/inventory/mine") { ex ->
+      requireUnlocked(ex) ?: return@createContext
       ex.sendResponseHeaders(200, 2)
       ex.responseBody.use { it.write("[]".toByteArray()) }
     }
     server.createContext("/inventory/assignments") { ex ->
+      requireUnlocked(ex) ?: return@createContext
       ex.sendResponseHeaders(200, 2)
       ex.responseBody.use { it.write("[]".toByteArray()) }
     }
     server.createContext("/sales") { ex ->
+      requireUnlocked(ex) ?: return@createContext
       ex.sendResponseHeaders(200, 2)
       ex.responseBody.use { it.write("[]".toByteArray()) }
     }
     server.createContext("/expenses") { ex ->
+      requireUnlocked(ex) ?: return@createContext
       ex.sendResponseHeaders(200, 2)
       ex.responseBody.use { it.write("[]".toByteArray()) }
     }
     server.createContext("/reports/overview") { ex ->
+      requireUnlocked(ex) ?: return@createContext
       val body = """{"products":0,"warehouse_units":0,"seller_units":0,"active_sellers":0,"open_shifts":0,"active_registers":1}"""
       ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
       ex.responseBody.use { it.write(body.toByteArray()) }
     }
     server.createContext("/cash/registers") { ex ->
+      requireUnlocked(ex) ?: return@createContext
       if (ex.requestMethod == "POST" && ex.requestURI.path.contains("/users/")) {
         authorizedCalls.add(ex.requestURI.path)
         ex.sendResponseHeaders(200, 11)
@@ -344,6 +421,7 @@ class ServerClientTest {
       }
     }
     server.createContext("/business") { ex ->
+      requireUnlocked(ex) ?: return@createContext
       if (ex.requestMethod == "PUT") {
         currentBusinessJson = ex.requestBody.bufferedReader().readText()
         ex.sendResponseHeaders(200, 11)
@@ -371,6 +449,7 @@ class ServerClientTest {
       val afterBootstrapLogin = serverPrefs.getConfig()
       assertTrue(afterBootstrapLogin.pendingInitialSetup)
       assertEquals("admin", afterBootstrapLogin.username)
+      assertTrue("Expected no 403 calls during initial login, got $forbiddenCalls", forbiddenCalls.isEmpty())
 
       val newOwner = manager.completeOnboardingAccount(
         displayName = "Carlos Pérez",
@@ -379,6 +458,7 @@ class ServerClientTest {
       ).getOrThrow()
       assertEquals("carlos", newOwner.username)
       assertTrue(adminRotated)
+      assertTrue("Expected no 403 calls during onboarding account creation, got $forbiddenCalls", forbiddenCalls.isEmpty())
 
       val afterAccountCfg = serverPrefs.getConfig()
       assertEquals("carlos", afterAccountCfg.username)
@@ -407,6 +487,7 @@ class ServerClientTest {
       val finalSession = serverPrefs.getConfig()
       assertFalse(finalSession.pendingInitialSetup)
       assertTrue(finalSession.isSetupCompletedFor(baseUrl))
+      assertTrue(forbiddenCalls.isEmpty())
 
       // Re-login with the newly created owner should skip onboarding and keep business name.
       manager.logout()

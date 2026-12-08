@@ -167,14 +167,22 @@ class NexoSyncManager(
       throw err
     }
     val me = apiClient.getMe(cfg.serverBaseUrl, loginRes.accessToken).getOrThrow()
-    val initialUsers = if (hasPerm(me.permissions, "users.manage")) {
+    val explicitMustChange =
+      loginRes.user.mustChangePassword ||
+        me.mustChangePassword ||
+        (me.username.equals("admin", ignoreCase = true) && password == "12345678")
+
+    val initialUsers = if (
+      !explicitMustChange &&
+      me.username.equals("admin", ignoreCase = true) &&
+      !cfg.isSetupCompletedFor(cfg.serverBaseUrl) &&
+      hasPerm(me.permissions, "users.manage")
+    ) {
       apiClient.getUsers(cfg.serverBaseUrl, loginRes.accessToken).getOrNull()
     } else null
 
     val isInitialBootstrap =
-      loginRes.user.mustChangePassword ||
-        me.mustChangePassword ||
-        (me.username.equals("admin", ignoreCase = true) && password == "12345678") ||
+      explicitMustChange ||
         (me.username.equals("admin", ignoreCase = true) &&
           !cfg.isSetupCompletedFor(cfg.serverBaseUrl) &&
           (initialUsers == null || initialUsers.size <= 1))
@@ -213,8 +221,8 @@ class NexoSyncManager(
     _lastSyncError.value = null
     if (!isInitialBootstrap) {
       startPeriodicSyncIfNeeded()
+      pullAll()
     }
-    pullAll()
     me
   }
 
@@ -258,7 +266,7 @@ class NexoSyncManager(
 
   suspend fun pullAll(): Result<Unit> = runCatching {
     val cfg = serverPreferences.getConfig()
-    if (!cfg.isAuthenticated) return@runCatching
+    if (!cfg.isAuthenticated || cfg.pendingInitialSetup) return@runCatching
     _isSyncing.value = true
     try {
       flushPendingOperationsInternal(cfg)
@@ -944,58 +952,133 @@ class NexoSyncManager(
     if (newPassword == "12345678") throw IllegalArgumentException("Elige una contraseña distinta a 12345678.")
 
     val bootstrapPwd = currentAdminPassword.ifBlank { lastBootstrapPassword ?: "12345678" }
-    val updatedUser: ServerUserDto
+    val meBefore = apiClient.getMe(cfg.serverBaseUrl, cfg.authToken).getOrNull()
+    val needsPasswordUnlock =
+      meBefore?.mustChangePassword == true ||
+        cleanUser.equals(cfg.username, ignoreCase = true) ||
+        bootstrapPwd == "12345678" ||
+        lastBootstrapPassword != null
 
+    var activeToken = cfg.authToken
+    var activeUser = meBefore ?: ServerUserDto(
+      id = cfg.userId,
+      username = cfg.username,
+      displayName = cfg.displayName,
+      role = cfg.userRole.ifBlank { "OWNER" },
+      permissions = cfg.permissions,
+    )
+
+    if (needsPasswordUnlock && bootstrapPwd != newPassword) {
+      val changeRes = apiClient.changeOwnPassword(cfg.serverBaseUrl, activeToken, bootstrapPwd, newPassword)
+      if (changeRes.isSuccess) {
+        lastBootstrapPassword = newPassword
+        val refreshedLogin = apiClient.login(cfg.serverBaseUrl, cfg.username, newPassword).getOrThrow()
+        val refreshedMe = apiClient.getMe(cfg.serverBaseUrl, refreshedLogin.accessToken).getOrThrow()
+        activeToken = refreshedLogin.accessToken
+        activeUser = refreshedMe
+        serverPreferences.saveAuthSession(
+          token = activeToken,
+          userId = refreshedMe.id,
+          username = refreshedMe.username,
+          displayName = refreshedMe.displayName,
+          role = refreshedMe.role,
+          permissions = refreshedMe.permissions,
+        )
+        repository.syncServerSessionUser(refreshedMe.username, refreshedMe.displayName, refreshedMe.role)
+      } else {
+        // Si en un intento anterior ya se cambió la contraseña, verificar si newPassword ya inicia sesión desbloqueado.
+        val retryLogin = apiClient.login(cfg.serverBaseUrl, cfg.username, newPassword)
+        val retryTok = retryLogin.getOrNull()?.accessToken
+        val retryMe = retryTok?.let { apiClient.getMe(cfg.serverBaseUrl, it).getOrNull() }
+        if (retryTok != null && retryMe != null && !retryMe.mustChangePassword) {
+          lastBootstrapPassword = newPassword
+          activeToken = retryTok
+          activeUser = retryMe
+          serverPreferences.saveAuthSession(
+            token = activeToken,
+            userId = retryMe.id,
+            username = retryMe.username,
+            displayName = retryMe.displayName,
+            role = retryMe.role,
+            permissions = retryMe.permissions,
+          )
+          repository.syncServerSessionUser(retryMe.username, retryMe.displayName, retryMe.role)
+        } else {
+          changeRes.getOrThrow()
+        }
+      }
+    }
+
+    val updatedUser: ServerUserDto
     if (cleanUser.equals(cfg.username, ignoreCase = true)) {
-      apiClient.changeOwnPassword(cfg.serverBaseUrl, cfg.authToken, bootstrapPwd, newPassword).getOrThrow()
-      val refreshedLogin = apiClient.login(cfg.serverBaseUrl, cleanUser, newPassword).getOrThrow()
-      val refreshedMe = apiClient.getMe(cfg.serverBaseUrl, refreshedLogin.accessToken).getOrThrow()
-      serverPreferences.saveAuthSession(
-        token = refreshedLogin.accessToken,
-        userId = refreshedMe.id,
-        username = refreshedMe.username,
-        displayName = refreshedMe.displayName,
-        role = refreshedMe.role,
-        permissions = refreshedMe.permissions,
-      )
-      repository.syncServerSessionUser(refreshedMe.username, refreshedMe.displayName, refreshedMe.role)
-      updatedUser = refreshedMe
+      updatedUser = activeUser
     } else {
       val roles = _serverRoles.value.ifEmpty {
-        apiClient.getRoles(cfg.serverBaseUrl, cfg.authToken).getOrDefault(emptyList())
+        apiClient.getRoles(cfg.serverBaseUrl, activeToken).getOrDefault(emptyList())
       }
       val ownerRoleCode = when {
         roles.any { it.code.equals("OWNER", ignoreCase = true) } -> "OWNER"
         roles.any { it.code.equals("ADMIN", ignoreCase = true) } -> "ADMIN"
         else -> "OWNER"
       }
-      apiClient.createUser(
+
+      val createRes = apiClient.createUser(
         baseUrl = cfg.serverBaseUrl,
-        token = cfg.authToken,
+        token = activeToken,
         username = cleanUser,
         displayName = cleanDisplay,
         password = newPassword,
         roleCode = ownerRoleCode,
-      ).getOrThrow()
+      )
+      if (createRes.isFailure) {
+        val err = createRes.exceptionOrNull()
+        val fallbackRole = activeUser.role.takeIf { it.isNotBlank() && !it.equals(ownerRoleCode, ignoreCase = true) } ?: "ADMIN"
+        if (err is ApiHttpException && (err.statusCode == 403 || err.statusCode == 404) && roles.isEmpty()) {
+          apiClient.createUser(
+            baseUrl = cfg.serverBaseUrl,
+            token = activeToken,
+            username = cleanUser,
+            displayName = cleanDisplay,
+            password = newPassword,
+            roleCode = fallbackRole,
+          ).getOrThrow()
+        } else if (err is ApiHttpException && err.statusCode == 409) {
+          // Si ya existía de un intento previo con la misma contraseña, continuar iniciando sesión con ella.
+          apiClient.login(cfg.serverBaseUrl, cleanUser, newPassword).getOrElse { throw err }
+        } else {
+          throw (err ?: IllegalStateException("No se pudo crear el usuario administrador"))
+        }
+      }
 
       val newLogin = apiClient.login(cfg.serverBaseUrl, cleanUser, newPassword).getOrThrow()
-      val newMe = apiClient.getMe(cfg.serverBaseUrl, newLogin.accessToken).getOrThrow()
+      var newToken = newLogin.accessToken
+      var newMe = apiClient.getMe(cfg.serverBaseUrl, newToken).getOrThrow()
+      if (newMe.mustChangePassword) {
+        val rotatedNew = "Nexo-${UUID.randomUUID().toString().replace("-", "").take(10)}A1!"
+        if (apiClient.changeOwnPassword(cfg.serverBaseUrl, newToken, newPassword, rotatedNew).isSuccess) {
+          if (apiClient.changeOwnPassword(cfg.serverBaseUrl, apiClient.login(cfg.serverBaseUrl, cleanUser, rotatedNew).getOrThrow().accessToken, rotatedNew, newPassword).isSuccess) {
+            val finalLogin = apiClient.login(cfg.serverBaseUrl, cleanUser, newPassword).getOrThrow()
+            newToken = finalLogin.accessToken
+            newMe = apiClient.getMe(cfg.serverBaseUrl, newToken).getOrThrow()
+          }
+        }
+      }
 
       // Retire default initial admin/12345678 credential if we just created a new owner account.
       if (cfg.username.equals("admin", ignoreCase = true)) {
         val randomPwd = "Nexo-${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val rotated = if (cfg.userId > 0L) {
-          apiClient.resetUserCredentials(cfg.serverBaseUrl, newLogin.accessToken, cfg.userId, randomPwd).isSuccess
+          apiClient.resetUserCredentials(cfg.serverBaseUrl, newToken, cfg.userId, randomPwd).isSuccess
         } else false
         if (!rotated) {
           runCatching {
-            apiClient.changeOwnPassword(cfg.serverBaseUrl, cfg.authToken, bootstrapPwd, randomPwd)
+            apiClient.changeOwnPassword(cfg.serverBaseUrl, activeToken, newPassword, randomPwd)
           }
         }
       }
 
       serverPreferences.saveAuthSession(
-        token = newLogin.accessToken,
+        token = newToken,
         userId = newMe.id,
         username = newMe.username,
         displayName = newMe.displayName,
@@ -1005,11 +1088,11 @@ class NexoSyncManager(
       repository.syncServerSessionUser(newMe.username, newMe.displayName, newMe.role)
 
       // Ensure the new owner/admin is authorized on active cash registers to open/close shifts.
-      apiClient.getCashRegisters(cfg.serverBaseUrl, newLogin.accessToken).onSuccess { regs ->
+      apiClient.getCashRegisters(cfg.serverBaseUrl, newToken).onSuccess { regs ->
         _cashRegisters.value = regs
         regs.filter { it.isActive }.forEach { reg ->
           runCatching {
-            apiClient.authorizeUserOnRegister(cfg.serverBaseUrl, newLogin.accessToken, reg.id, newMe.id)
+            apiClient.authorizeUserOnRegister(cfg.serverBaseUrl, newToken, reg.id, newMe.id)
           }
         }
       }
