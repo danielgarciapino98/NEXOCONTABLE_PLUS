@@ -39,10 +39,15 @@ data class ServerUserDto(
   val username: String,
   val displayName: String,
   val role: String = "SELLER",
+  val roleCode: String = role,
   val isActive: Boolean = true,
   val createdAt: Long = 0L,
   val permissions: List<String> = emptyList(),
   val mustChangePassword: Boolean = false,
+  val avatarPath: String? = null,
+  val avatarUrl: String? = null,
+  val assignedStoreIds: List<Long> = emptyList(),
+  val isBootstrap: Boolean = false,
 )
 
 data class ServerLoginResponse(
@@ -75,6 +80,24 @@ data class ServerPermissionDto(
   val description: String,
 )
 
+data class ServerStoreDto(
+  val id: Long,
+  val name: String,
+  val code: String = "",
+  val location: String = "",
+  val isActive: Boolean = true,
+  val settingsJson: String = "{}",
+  val assignedUserIds: List<Long> = emptyList(),
+  val currentBalanceCents: Long = 0L,
+  val openShiftId: Long? = null,
+  val openShiftStatus: String? = null,
+)
+
+data class ServerCategoryDto(
+  val id: Long,
+  val name: String,
+)
+
 data class ServerProductDto(
   val id: Long,
   val code: String,
@@ -97,12 +120,34 @@ data class ServerWarehouseItemDto(
   val quantity: Double,
 )
 
+data class ServerStoreInventoryItemDto(
+  val storeId: Long,
+  val productId: Long,
+  val code: String,
+  val name: String,
+  val category: String = "General",
+  val salePriceCents: Long = 0L,
+  val minStock: Double = 0.0,
+  val quantity: Double = 0.0,
+)
+
+data class ServerLowStockAlertDto(
+  val storeId: Long?,
+  val storeName: String,
+  val productId: Long,
+  val code: String,
+  val name: String,
+  val quantity: Double,
+  val minStock: Double,
+)
+
 data class ServerMyInventoryItemDto(
   val productId: Long,
   val code: String,
   val name: String,
   val salePriceCents: Long,
   val quantity: Double,
+  val storeId: Long? = null,
 )
 
 data class ServerAssignmentItemDto(
@@ -120,6 +165,8 @@ data class ServerAssignmentDto(
   val notes: String,
   val createdAt: Long,
   val items: List<ServerAssignmentItemDto> = emptyList(),
+  val fromStoreId: Long? = null,
+  val toStoreId: Long? = null,
 )
 
 data class ServerCashRegisterDto(
@@ -131,20 +178,141 @@ data class ServerCashRegisterDto(
   val isActive: Boolean,
 )
 
+data class ServerGlobalCycleDto(
+  val id: Long,
+  val status: String, // "OPEN", "CLOSING", "CLOSED"
+  val openedAt: Long = 0L,
+  val closedAt: Long? = null,
+  val graceEndsAt: Long? = null,
+  val openedBy: String = "",
+  val notes: String = "",
+  val storeShifts: List<ServerStoreShiftDto> = emptyList(),
+)
+
+data class ServerStoreShiftDto(
+  val id: Long,
+  val cycleId: Long? = null,
+  val storeId: Long,
+  val storeName: String = "",
+  val status: String = "OPEN", // "OPEN", "CLOSING_GRACE", "WAITING_COUNT", "COUNTED", "SKIPPED"
+  val openingCashCents: Long = 0L,
+  val openedAt: Long = 0L,
+  val openedBy: String = "",
+  val closedAt: Long? = null,
+  val graceEndsAt: Long? = null,
+  val expectedCashCents: Long = 0L,
+  val expectedTransferCents: Long = 0L,
+  val countedCashCents: Long? = null,
+  val countedTransferCents: Long? = null,
+  val salesCount: Int = 0,
+  val salesTotalCents: Long = 0L,
+  val expensesTotalCents: Long = 0L,
+  val notes: String = "",
+)
+
 data class ServerShiftOpenResponse(
   val shiftId: Long,
   val registerId: Long,
-  val openingInventory: Map<Long, Double>,
+  val storeId: Long = registerId,
+  val cycleId: Long? = null,
+  val status: String = "OPEN",
+  val reused: Boolean = false,
+  val graceEndsAt: Long? = null,
+  val openingInventory: Map<Long, Double> = emptyMap(),
 )
 
 data class ServerShiftCloseResponse(
   val shiftId: Long,
+  val status: String = "WAITING_COUNT",
   val summaryJson: String,
   val expectedCashCents: Long,
+  val expectedTransferCents: Long = 0L,
   val countedCashCents: Long,
   val differenceCashCents: Long,
   val inventoryRemainsAssigned: Boolean,
   val cashRegisterBalanceCents: Long,
+)
+
+data class ServerPendingClosingsDto(
+  val cycleId: Long?,
+  val cycleStatus: String?,
+  val graceEndsAt: Long? = null,
+  val shifts: List<ServerStoreShiftDto> = emptyList(),
+)
+
+data class ServerAuditInventoryLineDto(
+  val productId: Long,
+  val code: String,
+  val name: String,
+  val expectedQuantity: Double,
+  val countedQuantity: Double? = null,
+  val salePriceCents: Long = 0L,
+  val costPriceCents: Long = 0L,
+)
+
+data class ServerShiftAuditPreviewDto(
+  val shift: ServerStoreShiftDto,
+  val storeCode: String = "",
+  val storeName: String = "",
+  val expectedCashCents: Long = 0L,
+  val expectedTransferCents: Long = 0L,
+  val openingCashCents: Long = 0L,
+  val salesTotalCents: Long = 0L,
+  val cashSalesCents: Long = 0L,
+  val transferSalesCents: Long = 0L,
+  val returnsTotalCents: Long = 0L,
+  val expensesTotalCents: Long = 0L,
+  val cashExpensesCents: Long = 0L,
+  val transferExpensesCents: Long = 0L,
+  val salesCount: Int = 0,
+  val expensesCount: Int = 0,
+  val inventory: List<ServerAuditInventoryLineDto> = emptyList(),
+)
+
+data class ServerFinalizeCountResponse(
+  val shift: ServerStoreShiftDto,
+  val cycleClosed: Boolean = false,
+  val cycleId: Long? = null,
+  val summaryJson: String = "{}",
+)
+
+data class ServerGlobalCycleStoreSummaryDto(
+  val storeId: Long,
+  val storeName: String,
+  val shiftId: Long? = null,
+  val status: String = "",
+  val salesTotalCents: Long = 0L,
+  val cashExpectedCents: Long = 0L,
+  val cashCountedCents: Long = 0L,
+  val cashDifferenceCents: Long = 0L,
+  val transferExpectedCents: Long = 0L,
+  val transferCountedCents: Long = 0L,
+  val transferDifferenceCents: Long = 0L,
+  val expensesTotalCents: Long = 0L,
+  val returnsTotalCents: Long = 0L,
+  val inventoryDifferenceCents: Long = 0L,
+  val grossProfitCents: Long = 0L,
+  val netProfitCents: Long = 0L,
+)
+
+data class ServerGlobalCycleSummaryDto(
+  val cycleId: Long,
+  val status: String,
+  val openedAt: Long = 0L,
+  val closedAt: Long? = null,
+  val stores: List<ServerGlobalCycleStoreSummaryDto> = emptyList(),
+  val totalSalesCents: Long = 0L,
+  val totalCashExpectedCents: Long = 0L,
+  val totalCashCountedCents: Long = 0L,
+  val totalCashDifferenceCents: Long = 0L,
+  val totalTransferExpectedCents: Long = 0L,
+  val totalTransferCountedCents: Long = 0L,
+  val totalStoreExpensesCents: Long = 0L,
+  val totalGeneralExpensesCents: Long = 0L,
+  val totalReturnsCents: Long = 0L,
+  val totalShrinkageCents: Long = 0L,
+  val totalGrossProfitCents: Long = 0L,
+  val totalNetProfitCents: Long = 0L,
 )
 
 data class ServerGlobalCloseResponse(
@@ -166,6 +334,10 @@ data class ServerSaleCreateResponse(
   val changeCents: Long,
   val currencyCode: String,
   val duplicate: Boolean,
+  val storeId: Long? = null,
+  val storeShiftId: Long? = null,
+  val attendedBy: String = "",
+  val sellerUserId: Long? = null,
 )
 
 data class ServerSaleDto(
@@ -192,6 +364,8 @@ data class ServerSaleDto(
   val returnedCents: Long,
   val returnedCostCents: Long,
   val returnNotes: String,
+  val storeId: Long? = null,
+  val sellerUserId: Long? = null,
 )
 
 data class ServerExpenseDto(
@@ -206,12 +380,15 @@ data class ServerExpenseDto(
   val expenseDate: Long,
   val createdAt: Long,
   val shiftId: Long?,
+  val scope: String = "STORE",
+  val storeId: Long? = null,
 )
 
 data class ServerSellerStockDelta(
   val productId: Long,
   val quantity: Double,
   val updatedAt: Long,
+  val storeId: Long? = null,
 )
 
 data class ServerSyncPullResponse(
@@ -219,6 +396,11 @@ data class ServerSyncPullResponse(
   val products: List<ServerProductDto>,
   val sellerInventory: List<ServerSellerStockDelta>,
   val assignments: List<ServerAssignmentDto>,
+  val categories: List<ServerCategoryDto> = emptyList(),
+  val stores: List<ServerStoreDto> = emptyList(),
+  val storeInventory: List<ServerStoreInventoryItemDto> = emptyList(),
+  val currentCycle: ServerGlobalCycleDto? = null,
+  val currentShift: ServerStoreShiftDto? = null,
 )
 
 data class ServerOverviewDto(
@@ -232,7 +414,7 @@ data class ServerOverviewDto(
 
 data class PendingSyncOperation(
   val operationId: String,
-  val operationType: String, // "SALE", "EXPENSE", "WAREHOUSE_RECEIPT", "ASSIGNMENT"
+  val operationType: String, // "SALE", "EXPENSE", "WAREHOUSE_RECEIPT", "ASSIGNMENT", "TRANSFER"
   val payloadJson: String,
   val createdAt: Long,
 )
@@ -256,11 +438,13 @@ object ServerJsonParser {
       }.getOrNull()
     }
 
+    val cleaned = trimmed.replace(',', '.')
+
     val withScheme = when {
-      trimmed.startsWith("http://", ignoreCase = true) ||
-        trimmed.startsWith("https://", ignoreCase = true) -> trimmed
-      trimmed.contains("://") -> return null
-      else -> "http://$trimmed"
+      cleaned.startsWith("http://", ignoreCase = true) ||
+        cleaned.startsWith("https://", ignoreCase = true) -> cleaned
+      cleaned.contains("://") -> return null
+      else -> "http://$cleaned"
     }
 
     return runCatching {
@@ -289,6 +473,38 @@ object ServerJsonParser {
     return if (v is Number) v.toLong() else obj.optString(key).toLongOrNull()
   }
 
+  private fun jsonDoubleOrNull(obj: JSONObject, key: String): Double? {
+    if (!obj.has(key) || obj.isNull(key)) return null
+    val v = obj.opt(key)
+    return if (v is Number) v.toDouble() else obj.optString(key).toDoubleOrNull()
+  }
+
+  private fun parseLongArray(arr: JSONArray?): List<Long> {
+    if (arr == null) return emptyList()
+    return buildList {
+      for (i in 0 until arr.length()) {
+        val v = arr.opt(i)
+        val parsed = when (v) {
+          is Number -> v.toLong()
+          is String -> v.toLongOrNull()
+          is JSONObject -> jsonLongOrNull(v, "id") ?: jsonLongOrNull(v, "store_id") ?: jsonLongOrNull(v, "user_id")
+          else -> null
+        }
+        if (parsed != null && parsed > 0L) add(parsed)
+      }
+    }
+  }
+
+  private fun parseStringArray(arr: JSONArray?): List<String> {
+    if (arr == null) return emptyList()
+    return buildList {
+      for (i in 0 until arr.length()) {
+        val s = arr.optString(i).trim()
+        if (s.isNotEmpty()) add(s)
+      }
+    }
+  }
+
   fun parseErrorMessage(rawBody: String, statusCode: Int): String {
     if (rawBody.isBlank()) return "Error del servidor (HTTP $statusCode)"
     return runCatching {
@@ -300,7 +516,7 @@ object ServerJsonParser {
           val first = detail.optJSONObject(0)
           first?.optString("msg")?.takeIf { it.isNotBlank() } ?: rawBody
         }
-        is JSONObject -> detail.toString()
+        is JSONObject -> detail.optString("message").ifBlank { detail.toString() }
         else -> obj.optString("error").ifBlank { obj.optString("message") }
           .ifBlank { "Error del servidor (HTTP $statusCode)" }
       }
@@ -309,12 +525,13 @@ object ServerJsonParser {
 
   fun parseHealth(json: String): ServerHealthDto {
     val obj = JSONObject(json)
+    val count = if (obj.has("products")) obj.optInt("products", 0) else obj.optInt("products_count", 0)
     return ServerHealthDto(
       status = obj.optString("status", "ok"),
       service = obj.optString("service", ""),
       database = obj.optString("database", "ok"),
       timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
-      productsCount = obj.optInt("products", 0),
+      productsCount = count,
       needsSetup = jsonBool(obj, "needs_setup", false) ||
         jsonBool(obj, "requires_setup", false) ||
         jsonBool(obj, "is_initial_setup", false),
@@ -326,7 +543,7 @@ object ServerJsonParser {
     val obj = JSONObject(json)
     return ServerConnectInfoDto(
       service = obj.optString("service", "Nexo Contable Pro Server"),
-      apiVersion = obj.optString("api_version", "0.1.0"),
+      apiVersion = obj.optString("api_version", "0.2.0"),
       loginEndpoint = obj.optString("login_endpoint", "/auth/login"),
       requiresIndividualLogin = obj.optBoolean("requires_individual_login", true),
       needsSetup = jsonBool(obj, "needs_setup", false) ||
@@ -336,48 +553,46 @@ object ServerJsonParser {
     )
   }
 
-  fun parseLogin(json: String): ServerLoginResponse {
-    val obj = JSONObject(json)
-    val userObj = obj.getJSONObject("user")
-    val mustChange = jsonBool(obj, "must_change_password", false) ||
-      jsonBool(obj, "requires_setup", false) ||
-      jsonBool(userObj, "must_change_password", false) ||
-      jsonBool(userObj, "needs_password_change", false) ||
-      jsonBool(userObj, "is_default_password", false)
-    return ServerLoginResponse(
-      accessToken = obj.getString("access_token"),
-      expiresAt = obj.optLong("expires_at", 0L),
-      user = ServerUserDto(
-        id = userObj.getLong("id"),
-        username = userObj.getString("username"),
-        displayName = userObj.optString("display_name", userObj.getString("username")),
-        mustChangePassword = mustChange,
-      ),
-    )
-  }
-
-  fun parseMe(json: String): ServerUserDto {
-    val obj = JSONObject(json)
-    val permsArr = obj.optJSONArray("permissions") ?: JSONArray()
-    val perms = buildList {
-      for (i in 0 until permsArr.length()) {
-        val p = permsArr.optString(i)
-        if (p.isNotBlank()) add(p)
-      }
-    }
-    val mustChange = jsonBool(obj, "must_change_password", false) ||
+  fun parseUserObject(obj: JSONObject, forceMustChange: Boolean = false): ServerUserDto {
+    val perms = parseStringArray(obj.optJSONArray("permissions"))
+    val rawRole = obj.optString("role_code")
+      .ifBlank { obj.optString("role") }
+      .ifBlank { "SELLER" }
+    val mustChange = forceMustChange ||
+      jsonBool(obj, "must_change_password", false) ||
       jsonBool(obj, "needs_password_change", false) ||
       jsonBool(obj, "is_default_password", false)
+    val storeIds = parseLongArray(obj.optJSONArray("assigned_store_ids") ?: obj.optJSONArray("stores"))
     return ServerUserDto(
       id = obj.getLong("id"),
       username = obj.getString("username"),
       displayName = obj.optString("display_name", obj.getString("username")),
-      role = obj.optString("role", "SELLER"),
-      isActive = jsonBool(obj, "active", true),
+      role = rawRole,
+      roleCode = rawRole,
+      isActive = jsonBool(obj, "active", jsonBool(obj, "is_active", true)),
+      createdAt = obj.optLong("created_at", 0L),
       permissions = perms,
       mustChangePassword = mustChange,
+      avatarPath = obj.optString("avatar_path").takeIf { it.isNotBlank() && it != "null" },
+      avatarUrl = obj.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" },
+      assignedStoreIds = storeIds,
+      isBootstrap = jsonBool(obj, "is_bootstrap", false),
     )
   }
+
+  fun parseLogin(json: String): ServerLoginResponse {
+    val obj = JSONObject(json)
+    val userObj = obj.getJSONObject("user")
+    val mustChange = jsonBool(obj, "must_change_password", false) ||
+      jsonBool(obj, "requires_setup", false)
+    return ServerLoginResponse(
+      accessToken = obj.getString("access_token"),
+      expiresAt = obj.optLong("expires_at", 0L),
+      user = parseUserObject(userObj, forceMustChange = mustChange),
+    )
+  }
+
+  fun parseMe(json: String): ServerUserDto = parseUserObject(JSONObject(json))
 
   fun parseBusinessConfig(json: String): ServerBusinessConfigDto {
     val obj = JSONObject(json)
@@ -400,20 +615,12 @@ object ServerJsonParser {
   }
 
   fun parseUsers(json: String): List<ServerUserDto> {
-    val arr = JSONArray(json)
+    val trimmed = json.trim()
+    val arr = if (trimmed.startsWith("[")) JSONArray(trimmed)
+    else JSONObject(trimmed).optJSONArray("users") ?: JSONObject(trimmed).optJSONArray("items") ?: JSONArray()
     return buildList {
       for (i in 0 until arr.length()) {
-        val obj = arr.getJSONObject(i)
-        add(
-          ServerUserDto(
-            id = obj.getLong("id"),
-            username = obj.getString("username"),
-            displayName = obj.optString("display_name", obj.getString("username")),
-            role = obj.optString("role", "SELLER"),
-            isActive = jsonBool(obj, "active", true),
-            createdAt = obj.optLong("created_at", 0L),
-          )
-        )
+        add(parseUserObject(arr.getJSONObject(i)))
       }
     }
   }
@@ -423,13 +630,6 @@ object ServerJsonParser {
     return buildList {
       for (i in 0 until arr.length()) {
         val obj = arr.getJSONObject(i)
-        val permsArr = obj.optJSONArray("permissions") ?: JSONArray()
-        val perms = buildList {
-          for (j in 0 until permsArr.length()) {
-            val p = permsArr.optString(j)
-            if (p.isNotBlank()) add(p)
-          }
-        }
         add(
           ServerRoleDto(
             id = obj.getLong("id"),
@@ -437,7 +637,7 @@ object ServerJsonParser {
             name = obj.optString("name", obj.getString("code")),
             description = obj.optString("description", ""),
             isSystem = jsonBool(obj, "is_system", false),
-            permissions = perms,
+            permissions = parseStringArray(obj.optJSONArray("permissions")),
           )
         )
       }
@@ -459,6 +659,57 @@ object ServerJsonParser {
     }
   }
 
+  fun parseStoreObject(obj: JSONObject): ServerStoreDto {
+    val userIds = parseLongArray(obj.optJSONArray("assigned_user_ids") ?: obj.optJSONArray("user_ids"))
+    val openShiftObj = obj.optJSONObject("open_shift") ?: obj.optJSONObject("current_shift")
+    return ServerStoreDto(
+      id = obj.getLong("id"),
+      name = obj.optString("name", "Tienda ${obj.optLong("id")}"),
+      code = obj.optString("code", ""),
+      location = obj.optString("location", ""),
+      isActive = jsonBool(obj, "is_active", jsonBool(obj, "active", true)),
+      settingsJson = obj.optJSONObject("settings")?.toString() ?: obj.optString("settings", "{}"),
+      assignedUserIds = userIds,
+      currentBalanceCents = obj.optLong("current_balance_cents", obj.optLong("cash_balance_cents", 0L)),
+      openShiftId = jsonLongOrNull(obj, "open_shift_id") ?: openShiftObj?.let { jsonLongOrNull(it, "id") ?: jsonLongOrNull(it, "shift_id") },
+      openShiftStatus = obj.optString("open_shift_status").ifBlank { openShiftObj?.optString("status").orEmpty() }.takeIf { it.isNotBlank() },
+    )
+  }
+
+  fun parseStores(json: String): List<ServerStoreDto> {
+    val trimmed = json.trim()
+    val arr = if (trimmed.startsWith("[")) JSONArray(trimmed)
+    else JSONObject(trimmed).optJSONArray("stores") ?: JSONObject(trimmed).optJSONArray("items") ?: JSONArray()
+    return buildList {
+      for (i in 0 until arr.length()) {
+        add(parseStoreObject(arr.getJSONObject(i)))
+      }
+    }
+  }
+
+  fun parseCategories(json: String): List<ServerCategoryDto> {
+    val trimmed = json.trim()
+    val arr = if (trimmed.startsWith("[")) JSONArray(trimmed)
+    else JSONObject(trimmed).optJSONArray("categories") ?: JSONArray()
+    return buildList {
+      for (i in 0 until arr.length()) {
+        val item = arr.opt(i)
+        when (item) {
+          is JSONObject -> {
+            val name = item.optString("name").trim()
+            if (name.isNotEmpty()) {
+              add(ServerCategoryDto(id = item.optLong("id", 0L), name = name))
+            }
+          }
+          is String -> {
+            val name = item.trim()
+            if (name.isNotEmpty()) add(ServerCategoryDto(id = 0L, name = name))
+          }
+        }
+      }
+    }
+  }
+
   fun parseProductObject(obj: JSONObject): ServerProductDto {
     val hasStock = obj.has("stock") && !obj.isNull("stock")
     return ServerProductDto(
@@ -467,12 +718,12 @@ object ServerJsonParser {
       name = obj.getString("name"),
       description = obj.optString("description", ""),
       category = obj.optString("category", "General").ifBlank { "General" },
-      costPriceCents = obj.optLong("costPriceCents", 0L),
-      salePriceCents = obj.optLong("salePriceCents", 0L),
+      costPriceCents = obj.optLong("costPriceCents", obj.optLong("cost_price_cents", 0L)),
+      salePriceCents = obj.optLong("salePriceCents", obj.optLong("sale_price_cents", 0L)),
       stock = if (hasStock) obj.optDouble("stock", 0.0) else null,
-      minStock = obj.optDouble("minStock", 0.0),
-      isActive = jsonBool(obj, "isActive", true),
-      updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
+      minStock = obj.optDouble("minStock", obj.optDouble("min_stock", 0.0)),
+      isActive = jsonBool(obj, "isActive", jsonBool(obj, "is_active", true)),
+      updatedAt = obj.optLong("updatedAt", obj.optLong("updated_at", System.currentTimeMillis())),
     )
   }
 
@@ -503,6 +754,55 @@ object ServerJsonParser {
     }
   }
 
+  fun parseStoreInventoryItem(obj: JSONObject, fallbackStoreId: Long = 0L): ServerStoreInventoryItemDto {
+    return ServerStoreInventoryItemDto(
+      storeId = obj.optLong("store_id", fallbackStoreId),
+      productId = obj.optLong("product_id", obj.optLong("id", 0L)),
+      code = obj.optString("code", ""),
+      name = obj.optString("name", ""),
+      category = obj.optString("category", "General").ifBlank { "General" },
+      salePriceCents = obj.optLong("salePriceCents", obj.optLong("sale_price_cents", 0L)),
+      minStock = obj.optDouble("minStock", obj.optDouble("min_stock", 0.0)),
+      quantity = obj.optDouble("quantity", obj.optDouble("stock", 0.0)),
+    )
+  }
+
+  fun parseStoreInventory(json: String, storeId: Long = 0L): List<ServerStoreInventoryItemDto> {
+    val trimmed = json.trim()
+    val arr = if (trimmed.startsWith("[")) JSONArray(trimmed)
+    else JSONObject(trimmed).optJSONArray("items") ?: JSONObject(trimmed).optJSONArray("inventory") ?: JSONArray()
+    return buildList {
+      for (i in 0 until arr.length()) {
+        val item = parseStoreInventoryItem(arr.getJSONObject(i), storeId)
+        if (item.productId > 0L) add(item)
+      }
+    }
+  }
+
+  fun parseLowStockAlerts(json: String): List<ServerLowStockAlertDto> {
+    val trimmed = json.trim()
+    val arr = if (trimmed.startsWith("[")) JSONArray(trimmed)
+    else JSONObject(trimmed).optJSONArray("items") ?: JSONObject(trimmed).optJSONArray("alerts") ?: JSONArray()
+    return buildList {
+      for (i in 0 until arr.length()) {
+        val obj = arr.getJSONObject(i)
+        add(
+          ServerLowStockAlertDto(
+            storeId = jsonLongOrNull(obj, "store_id"),
+            storeName = obj.optString("store_name").ifBlank {
+              if (jsonLongOrNull(obj, "store_id") == null) "Almacén General" else "Tienda #${obj.optLong("store_id")}"
+            },
+            productId = obj.optLong("product_id", obj.optLong("id", 0L)),
+            code = obj.optString("code", ""),
+            name = obj.optString("name", ""),
+            quantity = obj.optDouble("quantity", obj.optDouble("stock", 0.0)),
+            minStock = obj.optDouble("min_stock", obj.optDouble("minStock", 0.0)),
+          )
+        )
+      }
+    }
+  }
+
   fun parseMyInventory(json: String): List<ServerMyInventoryItemDto> {
     val arr = JSONArray(json)
     return buildList {
@@ -513,8 +813,9 @@ object ServerJsonParser {
             productId = obj.getLong("product_id"),
             code = obj.optString("code", ""),
             name = obj.optString("name", ""),
-            salePriceCents = obj.optLong("salePriceCents", 0L),
+            salePriceCents = obj.optLong("salePriceCents", obj.optLong("sale_price_cents", 0L)),
             quantity = obj.optDouble("quantity", 0.0),
+            storeId = jsonLongOrNull(obj, "store_id"),
           )
         )
       }
@@ -547,6 +848,8 @@ object ServerJsonParser {
       notes = obj.optString("notes", ""),
       createdAt = obj.optLong("created_at", 0L),
       items = items,
+      fromStoreId = jsonLongOrNull(obj, "from_store_id"),
+      toStoreId = jsonLongOrNull(obj, "to_store_id"),
     )
   }
 
@@ -567,15 +870,67 @@ object ServerJsonParser {
         add(
           ServerCashRegisterDto(
             id = obj.getLong("id"),
-            name = obj.optString("name", "Caja"),
+            name = obj.optString("name", "Tienda"),
             location = obj.optString("location", ""),
             openingFloatCents = obj.optLong("opening_float_cents", 0L),
             currentBalanceCents = obj.optLong("current_balance_cents", 0L),
-            isActive = jsonBool(obj, "active", true),
+            isActive = jsonBool(obj, "active", jsonBool(obj, "is_active", true)),
           )
         )
       }
     }
+  }
+
+  fun parseStoreShiftObject(obj: JSONObject): ServerStoreShiftDto {
+    return ServerStoreShiftDto(
+      id = jsonLongOrNull(obj, "shift_id") ?: obj.optLong("id", 0L),
+      cycleId = jsonLongOrNull(obj, "cycle_id"),
+      storeId = jsonLongOrNull(obj, "store_id") ?: obj.optLong("register_id", 0L),
+      storeName = obj.optString("store_name").ifBlank { obj.optString("name") },
+      status = obj.optString("status", "OPEN"),
+      openingCashCents = obj.optLong("opening_cash_cents", 0L),
+      openedAt = obj.optLong("opened_at", 0L),
+      openedBy = obj.optString("opened_by", obj.optString("username", "")),
+      closedAt = jsonLongOrNull(obj, "closed_at"),
+      graceEndsAt = jsonLongOrNull(obj, "grace_ends_at"),
+      expectedCashCents = obj.optLong("expected_cash_cents", obj.optLong("cash_expected_cents", 0L)),
+      expectedTransferCents = obj.optLong("expected_transfer_cents", obj.optLong("transfer_expected_cents", 0L)),
+      countedCashCents = jsonLongOrNull(obj, "counted_cash_cents"),
+      countedTransferCents = jsonLongOrNull(obj, "counted_transfer_cents"),
+      salesCount = obj.optInt("sales_count", 0),
+      salesTotalCents = obj.optLong("sales_total_cents", 0L),
+      expensesTotalCents = obj.optLong("expenses_total_cents", 0L),
+      notes = obj.optString("notes", ""),
+    )
+  }
+
+  fun parseGlobalCycle(json: String): ServerGlobalCycleDto? {
+    val trimmed = json.trim()
+    if (trimmed.isEmpty() || trimmed == "null" || trimmed == "{}") return null
+    val obj = JSONObject(trimmed)
+    val root = obj.optJSONObject("cycle") ?: obj
+    val id = jsonLongOrNull(root, "cycle_id") ?: jsonLongOrNull(root, "id") ?: return null
+    val shiftsArr = obj.optJSONArray("shifts")
+      ?: obj.optJSONArray("store_shifts")
+      ?: root.optJSONArray("shifts")
+      ?: root.optJSONArray("store_shifts")
+      ?: JSONArray()
+    val shifts = buildList {
+      for (i in 0 until shiftsArr.length()) {
+        val s = parseStoreShiftObject(shiftsArr.getJSONObject(i))
+        if (s.id > 0L || s.storeId > 0L) add(s)
+      }
+    }
+    return ServerGlobalCycleDto(
+      id = id,
+      status = root.optString("status", "OPEN"),
+      openedAt = root.optLong("opened_at", 0L),
+      closedAt = jsonLongOrNull(root, "closed_at"),
+      graceEndsAt = jsonLongOrNull(root, "grace_ends_at") ?: jsonLongOrNull(obj, "grace_ends_at"),
+      openedBy = root.optString("opened_by", ""),
+      notes = root.optString("notes", ""),
+      storeShifts = shifts,
+    )
   }
 
   fun parseShiftOpen(json: String): ServerShiftOpenResponse {
@@ -589,9 +944,16 @@ object ServerJsonParser {
         put(pid, invObj.optDouble(k, 0.0))
       }
     }
+    val sid = obj.optLong("shift_id", obj.optLong("id", 0L))
+    val stId = jsonLongOrNull(obj, "store_id") ?: obj.optLong("register_id", 1L)
     return ServerShiftOpenResponse(
-      shiftId = obj.getLong("shift_id"),
-      registerId = obj.optLong("register_id", 1L),
+      shiftId = sid,
+      registerId = obj.optLong("register_id", stId),
+      storeId = stId,
+      cycleId = jsonLongOrNull(obj, "cycle_id"),
+      status = obj.optString("status", "OPEN"),
+      reused = jsonBool(obj, "reused", false),
+      graceEndsAt = jsonLongOrNull(obj, "grace_ends_at"),
       openingInventory = inv,
     )
   }
@@ -599,10 +961,16 @@ object ServerJsonParser {
   fun parseShiftClose(json: String): ServerShiftCloseResponse {
     val obj = JSONObject(json)
     val summary = obj.optJSONObject("summary") ?: JSONObject()
+    val expCash = jsonLongOrNull(obj, "expected_cash_cents")
+      ?: summary.optLong("cash_expected_cents", summary.optLong("expected_cash_cents", 0L))
+    val expTransfer = jsonLongOrNull(obj, "expected_transfer_cents")
+      ?: summary.optLong("transfer_expected_cents", summary.optLong("expected_transfer_cents", 0L))
     return ServerShiftCloseResponse(
-      shiftId = obj.getLong("shift_id"),
+      shiftId = obj.optLong("shift_id", obj.optLong("id", 0L)),
+      status = obj.optString("status", "WAITING_COUNT"),
       summaryJson = summary.toString(),
-      expectedCashCents = summary.optLong("cash_expected_cents", 0L),
+      expectedCashCents = expCash,
+      expectedTransferCents = expTransfer,
       countedCashCents = summary.optLong("cash_counted_cents", 0L),
       differenceCashCents = summary.optLong("cash_difference_cents", 0L),
       inventoryRemainsAssigned = obj.optBoolean("inventory_remains_assigned", true),
@@ -610,10 +978,132 @@ object ServerJsonParser {
     )
   }
 
+  fun parsePendingClosings(json: String): ServerPendingClosingsDto {
+    val obj = JSONObject(json)
+    val arr = obj.optJSONArray("shifts") ?: JSONArray()
+    val shifts = buildList {
+      for (i in 0 until arr.length()) {
+        add(parseStoreShiftObject(arr.getJSONObject(i)))
+      }
+    }
+    return ServerPendingClosingsDto(
+      cycleId = jsonLongOrNull(obj, "cycle_id"),
+      cycleStatus = obj.optString("cycle_status").ifBlank { obj.optString("status") }.takeIf { it.isNotBlank() },
+      graceEndsAt = jsonLongOrNull(obj, "grace_ends_at"),
+      shifts = shifts,
+    )
+  }
+
+  fun parseShiftAuditPreview(json: String): ServerShiftAuditPreviewDto {
+    val obj = JSONObject(json)
+    val shiftObj = obj.optJSONObject("shift") ?: obj
+    val shift = parseStoreShiftObject(shiftObj)
+    val expected = obj.optJSONObject("expected") ?: obj
+    val invArr = obj.optJSONArray("inventory") ?: JSONArray()
+    val inv = buildList {
+      for (i in 0 until invArr.length()) {
+        val item = invArr.getJSONObject(i)
+        val pid = jsonLongOrNull(item, "product_id") ?: jsonLongOrNull(item, "id") ?: continue
+        add(
+          ServerAuditInventoryLineDto(
+            productId = pid,
+            code = item.optString("code", ""),
+            name = item.optString("name", ""),
+            expectedQuantity = item.optDouble("expected_quantity", item.optDouble("quantity", item.optDouble("stock", 0.0))),
+            countedQuantity = jsonDoubleOrNull(item, "counted_quantity"),
+            salePriceCents = item.optLong("sale_price_cents", item.optLong("salePriceCents", 0L)),
+            costPriceCents = item.optLong("cost_price_cents", item.optLong("costPriceCents", 0L)),
+          )
+        )
+      }
+    }
+    val salesArr = obj.optJSONArray("sales")
+    val expArr = obj.optJSONArray("expenses")
+    return ServerShiftAuditPreviewDto(
+      shift = shift,
+      storeCode = obj.optString("store_code", ""),
+      storeName = obj.optString("store_name", shift.storeName),
+      expectedCashCents = expected.optLong("cash_expected_cents", expected.optLong("expected_cash_cents", shift.expectedCashCents)),
+      expectedTransferCents = expected.optLong("transfer_expected_cents", expected.optLong("expected_transfer_cents", shift.expectedTransferCents)),
+      openingCashCents = expected.optLong("opening_cash_cents", shift.openingCashCents),
+      salesTotalCents = expected.optLong("sales_total_cents", shift.salesTotalCents),
+      cashSalesCents = expected.optLong("cash_sales_cents", 0L),
+      transferSalesCents = expected.optLong("transfer_sales_cents", 0L),
+      returnsTotalCents = expected.optLong("returns_total_cents", 0L),
+      expensesTotalCents = expected.optLong("expenses_total_cents", shift.expensesTotalCents),
+      cashExpensesCents = expected.optLong("cash_expenses_cents", 0L),
+      transferExpensesCents = expected.optLong("transfer_expenses_cents", 0L),
+      salesCount = expected.optInt("sales_count", salesArr?.length() ?: shift.salesCount),
+      expensesCount = expected.optInt("expenses_count", expArr?.length() ?: 0),
+      inventory = inv,
+    )
+  }
+
+  fun parseFinalizeCount(json: String): ServerFinalizeCountResponse {
+    val obj = JSONObject(json)
+    val shiftObj = obj.optJSONObject("shift") ?: obj
+    return ServerFinalizeCountResponse(
+      shift = parseStoreShiftObject(shiftObj),
+      cycleClosed = jsonBool(obj, "cycle_closed", false),
+      cycleId = jsonLongOrNull(obj, "cycle_id"),
+      summaryJson = obj.optJSONObject("summary")?.toString() ?: "{}",
+    )
+  }
+
+  fun parseGlobalCycleSummary(json: String): ServerGlobalCycleSummaryDto {
+    val obj = JSONObject(json)
+    val totals = obj.optJSONObject("totals") ?: obj
+    val storesArr = obj.optJSONArray("stores") ?: JSONArray()
+    val stores = buildList {
+      for (i in 0 until storesArr.length()) {
+        val sObj = storesArr.getJSONObject(i)
+        add(
+          ServerGlobalCycleStoreSummaryDto(
+            storeId = sObj.optLong("store_id", sObj.optLong("id", 0L)),
+            storeName = sObj.optString("store_name", sObj.optString("name", "Tienda")),
+            shiftId = jsonLongOrNull(sObj, "shift_id"),
+            status = sObj.optString("status", ""),
+            salesTotalCents = sObj.optLong("sales_total_cents", 0L),
+            cashExpectedCents = sObj.optLong("cash_expected_cents", 0L),
+            cashCountedCents = sObj.optLong("cash_counted_cents", 0L),
+            cashDifferenceCents = sObj.optLong("cash_difference_cents", 0L),
+            transferExpectedCents = sObj.optLong("transfer_expected_cents", 0L),
+            transferCountedCents = sObj.optLong("transfer_counted_cents", 0L),
+            transferDifferenceCents = sObj.optLong("transfer_difference_cents", 0L),
+            expensesTotalCents = sObj.optLong("expenses_total_cents", 0L),
+            returnsTotalCents = sObj.optLong("returns_total_cents", 0L),
+            inventoryDifferenceCents = sObj.optLong("inventory_difference_cents", 0L),
+            grossProfitCents = sObj.optLong("gross_profit_cents", 0L),
+            netProfitCents = sObj.optLong("net_profit_cents", 0L),
+          )
+        )
+      }
+    }
+    return ServerGlobalCycleSummaryDto(
+      cycleId = obj.optLong("cycle_id", obj.optLong("id", 0L)),
+      status = obj.optString("status", "CLOSED"),
+      openedAt = obj.optLong("opened_at", 0L),
+      closedAt = jsonLongOrNull(obj, "closed_at"),
+      stores = stores,
+      totalSalesCents = totals.optLong("sales_total_cents", totals.optLong("total_sales_cents", 0L)),
+      totalCashExpectedCents = totals.optLong("cash_expected_cents", 0L),
+      totalCashCountedCents = totals.optLong("cash_counted_cents", 0L),
+      totalCashDifferenceCents = totals.optLong("cash_difference_cents", 0L),
+      totalTransferExpectedCents = totals.optLong("transfer_expected_cents", 0L),
+      totalTransferCountedCents = totals.optLong("transfer_counted_cents", 0L),
+      totalStoreExpensesCents = totals.optLong("store_expenses_cents", totals.optLong("expenses_store_cents", 0L)),
+      totalGeneralExpensesCents = totals.optLong("general_expenses_cents", totals.optLong("expenses_general_cents", 0L)),
+      totalReturnsCents = totals.optLong("returns_total_cents", 0L),
+      totalShrinkageCents = totals.optLong("shrinkage_cents", 0L),
+      totalGrossProfitCents = totals.optLong("gross_profit_cents", 0L),
+      totalNetProfitCents = totals.optLong("net_profit_cents", totals.optLong("profit_cents", 0L)),
+    )
+  }
+
   fun parseGlobalClose(json: String): ServerGlobalCloseResponse {
     val obj = JSONObject(json)
     return ServerGlobalCloseResponse(
-      closingId = obj.getLong("closing_id"),
+      closingId = obj.optLong("closing_id", obj.optLong("cycle_id", 0L)),
       registersExpectedCents = obj.optLong("registers_expected_cents", 0L),
       sellerDeliveriesExpectedCents = obj.optLong("seller_deliveries_expected_cents", 0L),
       expectedCents = obj.optLong("expected_cents", 0L),
@@ -634,6 +1124,10 @@ object ServerJsonParser {
       changeCents = obj.optLong("change_cents", 0L),
       currencyCode = obj.optString("currency_code", "CUP"),
       duplicate = obj.optBoolean("duplicate", false),
+      storeId = jsonLongOrNull(obj, "store_id"),
+      storeShiftId = jsonLongOrNull(obj, "store_shift_id"),
+      attendedBy = obj.optString("attended_by", ""),
+      sellerUserId = jsonLongOrNull(obj, "seller_user_id"),
     )
   }
 
@@ -645,7 +1139,7 @@ object ServerJsonParser {
         add(
           ServerSaleDto(
             id = obj.getLong("id"),
-            receiptNumber = obj.optString("receiptNumber", ""),
+            receiptNumber = obj.optString("receiptNumber", obj.optString("receipt_number", "")),
             clientOperationId = obj.optString("clientOperationId", "srv-sale-${obj.getLong("id")}"),
             customerName = obj.optString("customerName", ""),
             currencyCode = obj.optString("currencyCode", "CUP"),
@@ -661,12 +1155,14 @@ object ServerJsonParser {
             amountPaidCents = obj.optLong("amountPaidCents", 0L),
             changeCents = obj.optLong("changeCents", 0L),
             notes = obj.optString("notes", ""),
-            performedBy = obj.optString("performedBy", ""),
+            performedBy = obj.optString("performedBy", obj.optString("attended_by", "")),
             timestamp = obj.optLong("timestamp", 0L),
-            shiftId = jsonLongOrNull(obj, "shiftId"),
+            shiftId = jsonLongOrNull(obj, "shiftId") ?: jsonLongOrNull(obj, "store_shift_id"),
             returnedCents = obj.optLong("returnedCents", 0L),
             returnedCostCents = obj.optLong("returnedCostCents", 0L),
             returnNotes = obj.optString("returnNotes", ""),
+            storeId = jsonLongOrNull(obj, "storeId") ?: jsonLongOrNull(obj, "store_id"),
+            sellerUserId = jsonLongOrNull(obj, "sellerUserId") ?: jsonLongOrNull(obj, "seller_user_id"),
           )
         )
       }
@@ -690,7 +1186,9 @@ object ServerJsonParser {
             performedBy = obj.optString("performedBy", ""),
             expenseDate = obj.optLong("expenseDate", 0L),
             createdAt = obj.optLong("createdAt", 0L),
-            shiftId = jsonLongOrNull(obj, "shiftId"),
+            shiftId = jsonLongOrNull(obj, "shiftId") ?: jsonLongOrNull(obj, "store_shift_id"),
+            scope = obj.optString("scope", if (jsonLongOrNull(obj, "storeId") != null || jsonLongOrNull(obj, "store_id") != null) "STORE" else "GENERAL"),
+            storeId = jsonLongOrNull(obj, "storeId") ?: jsonLongOrNull(obj, "store_id"),
           )
         )
       }
@@ -714,6 +1212,7 @@ object ServerJsonParser {
             productId = sObj.getLong("product_id"),
             quantity = sObj.optDouble("quantity", 0.0),
             updatedAt = sObj.optLong("updated_at", 0L),
+            storeId = jsonLongOrNull(sObj, "store_id"),
           )
         )
       }
@@ -724,11 +1223,27 @@ object ServerJsonParser {
         add(parseAssignmentObject(assignArr.getJSONObject(i)))
       }
     }
+    val catsArr = obj.optJSONArray("categories")
+    val cats = if (catsArr != null) parseCategories(catsArr.toString()) else emptyList()
+    val storesArr = obj.optJSONArray("stores")
+    val stores = if (storesArr != null) parseStores(storesArr.toString()) else emptyList()
+    val storeInvArr = obj.optJSONArray("store_inventory")
+    val storeInv = if (storeInvArr != null) parseStoreInventory(storeInvArr.toString()) else emptyList()
+    val cycleObj = obj.optJSONObject("current_cycle")
+    val currentCycle = cycleObj?.let { parseGlobalCycle(it.toString()) }
+    val shiftObj = obj.optJSONObject("shiftStatus") ?: obj.optJSONObject("current_shift")
+    val currentShift = shiftObj?.let { parseStoreShiftObject(it) }?.takeIf { it.id > 0L }
+
     return ServerSyncPullResponse(
       serverTime = obj.optLong("server_time", System.currentTimeMillis()),
       products = prods,
       sellerInventory = stock,
       assignments = assigns,
+      categories = cats,
+      stores = stores,
+      storeInventory = storeInv,
+      currentCycle = currentCycle,
+      currentShift = currentShift,
     )
   }
 

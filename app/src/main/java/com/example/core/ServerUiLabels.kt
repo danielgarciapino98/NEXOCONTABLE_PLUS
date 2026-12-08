@@ -3,10 +3,11 @@ package com.example.core
 object ServerUiLabels {
   private val roleNames = mapOf(
     "OWNER" to "Dueño",
-    "ADMIN" to "Administrador",
+    "ADMIN" to "Dueño",
     "WAREHOUSE" to "Almacenero",
     "SELLER" to "Vendedor",
-    "CASHIER" to "Cajero",
+    "ACCOUNTANT" to "Contador",
+    "CASHIER" to "Vendedor",
   )
 
   private val permissionTitles = mapOf(
@@ -16,27 +17,48 @@ object ServerUiLabels {
     "catalog.write" to "Crear y modificar productos",
     "warehouse.read" to "Consultar almacén general",
     "warehouse.write" to "Registrar entradas de almacén",
-    "inventory.assign" to "Asignar mercancía a vendedores",
+    "inventory.assign" to "Transferir mercancía a tiendas",
     "sales.create" to "Registrar ventas",
     "expenses.create" to "Registrar gastos",
     "expenses.approve" to "Autorizar gastos",
-    "cash.operate" to "Operar caja registradora",
-    "cash.close" to "Cierre global de cajas",
-    "shifts.close.self" to "Cerrar turno propio",
-    "reports.read.own" to "Ver reportes de mis ventas",
+    "cash.operate" to "Operar caja de tienda",
+    "cash.close" to "Cierre global de ciclo",
+    "shifts.close.self" to "Cerrar turno de tienda",
+    "reports.read.own" to "Ver reportes de mi tienda",
     "reports.read.all" to "Ver reportes globales y utilidades",
     "sync.use" to "Sincronizar con el servidor",
     "business.admin" to "Administración total del negocio",
   )
 
+  fun normalizeRoleCode(raw: String?): String {
+    return when (raw?.trim()?.uppercase().orEmpty()) {
+      "OWNER", "ADMIN" -> "OWNER"
+      "WAREHOUSE" -> "WAREHOUSE"
+      "ACCOUNTANT" -> "ACCOUNTANT"
+      "SELLER", "CASHIER", "" -> "SELLER"
+      else -> raw!!.trim().uppercase()
+    }
+  }
+
   fun roleSpanishName(code: String, fallbackName: String? = null): String {
-    val cleanCode = code.trim().uppercase()
+    val cleanCode = normalizeRoleCode(code)
     roleNames[cleanCode]?.let { return it }
     val cleanFallback = fallbackName?.trim().orEmpty()
     if (cleanFallback.isNotEmpty() && !cleanFallback.equals(cleanCode, ignoreCase = true)) {
       return cleanFallback
     }
-    return "Operador"
+    return "Vendedor"
+  }
+
+  fun shiftStatusSpanish(status: String): String {
+    return when (status.trim().uppercase()) {
+      "OPEN" -> "Abierto"
+      "CLOSING_GRACE", "CLOSING" -> "Cerrando (5 min)"
+      "WAITING_COUNT" -> "En espera de conteo"
+      "COUNTED", "CLOSED" -> "Contabilizado"
+      "SKIPPED" -> "Omitida (sin turno)"
+      else -> status
+    }
   }
 
   fun permissionSpanishTitle(code: String, description: String = ""): String {

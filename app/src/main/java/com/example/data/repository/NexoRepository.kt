@@ -181,6 +181,12 @@ class NexoRepository(
     }
   }
 
+  private fun isOwnerOrAdminRole(role: String?): Boolean =
+    role.equals("OWNER", ignoreCase = true) || role.equals("ADMIN", ignoreCase = true)
+
+  private fun isCatalogOrWarehouseRole(role: String?): Boolean =
+    isOwnerOrAdminRole(role) || role.equals("WAREHOUSE", ignoreCase = true)
+
   private suspend fun requireAdminCaller(explicitCaller: String? = null) {
     val allUsers = userDao.getAllUsers()
     if (allUsers.isEmpty()) return // Bootstrap before initial business setup
@@ -188,8 +194,21 @@ class NexoRepository(
     val resolvedUser = candidate?.let { userDao.findAnyByUsername(it) }
       ?: sessionPreferences.loggedInUsername.first()?.let { userDao.findAnyByUsername(it) }
     if (resolvedUser != null) {
-      if (!resolvedUser.isActive || !resolvedUser.role.equals("ADMIN", ignoreCase = true)) {
-        throw BusinessRuleException("Solo el administrador puede realizar esta operación.")
+      if (!resolvedUser.isActive || !isOwnerOrAdminRole(resolvedUser.role)) {
+        throw BusinessRuleException("Solo el dueño o administrador puede realizar esta operación.")
+      }
+    }
+  }
+
+  private suspend fun requireCatalogOrWarehouseCaller(explicitCaller: String? = null) {
+    val allUsers = userDao.getAllUsers()
+    if (allUsers.isEmpty()) return
+    val candidate = explicitCaller?.trim()?.takeIf { it.isNotEmpty() }
+    val resolvedUser = candidate?.let { userDao.findAnyByUsername(it) }
+      ?: sessionPreferences.loggedInUsername.first()?.let { userDao.findAnyByUsername(it) }
+    if (resolvedUser != null) {
+      if (!resolvedUser.isActive || !isCatalogOrWarehouseRole(resolvedUser.role)) {
+        throw BusinessRuleException("No tienes permiso para gestionar inventario, categorías o entradas.")
       }
     }
   }
@@ -764,8 +783,8 @@ class NexoRepository(
   ): Result<Unit> = runCatching {
     requireAdminCaller(callerUsername)
     val user = userDao.getById(userId) ?: throw BusinessRuleException("Usuario no encontrado.")
-    if (user.role.equals("ADMIN", ignoreCase = true)) {
-      throw BusinessRuleException("No se puede desactivar la cuenta del administrador.")
+    if (isOwnerOrAdminRole(user.role)) {
+      throw BusinessRuleException("No se puede desactivar la cuenta del dueño o administrador.")
     }
     userDao.update(user.copy(isActive = active))
   }
@@ -836,7 +855,7 @@ class NexoRepository(
     imagePath: String? = null,
     keepExistingImageWhenNull: Boolean = true,
   ): Result<ProductEntity> = runCatching {
-    requireAdminCaller(performedBy)
+    requireCatalogOrWarehouseCaller(performedBy)
     val cleanCode = code.trim().uppercase()
     val cleanName = name.trim()
     val cleanCategory = category.trim().ifEmpty { "General" }
@@ -948,7 +967,7 @@ class NexoRepository(
   }
 
   suspend fun addSavedCategory(name: String, callerUsername: String? = null): Result<Unit> = runCatching {
-    requireAdminCaller(callerUsername)
+    requireCatalogOrWarehouseCaller(callerUsername)
     val clean = name.trim()
     if (clean.isEmpty()) throw BusinessRuleException("Ingresa un nombre de categoría.")
     sessionPreferences.addSavedCategory(clean)
@@ -959,7 +978,7 @@ class NexoRepository(
     newName: String,
     callerUsername: String? = null,
   ): Result<Unit> = runCatching {
-    requireAdminCaller(callerUsername)
+    requireCatalogOrWarehouseCaller(callerUsername)
     val cleanOld = oldName.trim()
     val cleanNew = newName.trim()
     if (cleanOld.isEmpty() || cleanNew.isEmpty()) throw BusinessRuleException("Nombre de categoría inválido.")
@@ -973,7 +992,7 @@ class NexoRepository(
   }
 
   suspend fun removeCategory(name: String, callerUsername: String? = null): Result<Unit> = runCatching {
-    requireAdminCaller(callerUsername)
+    requireCatalogOrWarehouseCaller(callerUsername)
     val clean = name.trim()
     if (clean.equals("General", ignoreCase = true)) {
       throw BusinessRuleException("La categoría General no se puede eliminar.")
@@ -989,7 +1008,7 @@ class NexoRepository(
     newSalePriceCents: Long,
     callerUsername: String? = null,
   ): Result<ProductEntity> = runCatching {
-    requireAdminCaller(callerUsername)
+    requireCatalogOrWarehouseCaller(callerUsername)
     if (newSalePriceCents < 0L) throw BusinessRuleException("El precio de venta no puede ser negativo.")
     db.withTransaction {
       val current = productDao.getById(productId) ?: throw BusinessRuleException("Producto no encontrado.")
@@ -1446,7 +1465,7 @@ class NexoRepository(
     performedBy: String,
     clientOperationId: String = UUID.randomUUID().toString(),
   ): Result<Long> = runCatching {
-    requireAdminCaller(performedBy)
+    requireCatalogOrWarehouseCaller(performedBy)
     if (paymentMethod != PaymentMethod.CASH && paymentMethod != PaymentMethod.TRANSFER && paymentMethod != PaymentMethod.OWNER) {
       throw BusinessRuleException("Las entradas de inventario solo permiten Efectivo, Transferencia o Capital+.")
     }
@@ -2377,6 +2396,10 @@ class NexoRepository(
         }
       }
     }
+  }
+
+  suspend fun replaceSyncedCategories(categoryNames: List<String>) {
+    sessionPreferences.replaceSavedCategories(categoryNames)
   }
 
   suspend fun upsertSyncedProducts(

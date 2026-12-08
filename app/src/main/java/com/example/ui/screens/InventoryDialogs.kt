@@ -769,16 +769,22 @@ fun ProductFormDialog(
         Button(
           onClick = {
             val clean = newCategoryName.trim()
-            if (clean.isEmpty()) {
-              catErr = "Ingresa el nombre de la categoría."
-            } else {
-              onCreateCategory(clean) {
-                extraSessionCategories = (extraSessionCategories + clean).distinct()
-                category = clean
+            when {
+              clean.isEmpty() -> catErr = "Ingresa el nombre de la categoría."
+              categoryOptions.any { it.equals(clean, ignoreCase = true) } -> {
+                category = categoryOptions.first { it.equals(clean, ignoreCase = true) }
                 showQuickCategoryDialog = false
+              }
+              else -> {
+                onCreateCategory(clean) {
+                  extraSessionCategories = (extraSessionCategories + clean).distinct()
+                  category = clean
+                  showQuickCategoryDialog = false
+                }
               }
             }
           },
+          enabled = !isBusy,
           modifier = Modifier.testTag("quick_new_category_confirm"),
         ) { Text("Guardar") }
       },

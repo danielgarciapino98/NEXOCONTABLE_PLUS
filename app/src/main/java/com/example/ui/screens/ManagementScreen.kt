@@ -280,7 +280,15 @@ private fun SettingsTab(
   val config = state.config ?: return
   val minPwdLen = if (state.isServerMode) 8 else 4
   val context = LocalContext.current
-  val btPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+  var hasBtPermission by remember {
+    mutableStateOf(
+      Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+    )
+  }
+  val btPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    hasBtPermission = granted
+  }
   var hasNotifPermission by remember {
     mutableStateOf(com.example.core.NexoNotificationHelper.hasPermission(context))
   }
@@ -293,16 +301,14 @@ private fun SettingsTab(
     }
   }
 
-  fun bondedPrinters(): List<Pair<String, String>> {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-      ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-    ) {
-      btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-      return emptyList()
+  val bondedPrinters = remember(hasBtPermission) {
+    if (!hasBtPermission) {
+      emptyList()
+    } else {
+      runCatching {
+        BluetoothAdapter.getDefaultAdapter()?.bondedDevices?.map { it.address to (it.name ?: it.address) } ?: emptyList()
+      }.getOrDefault(emptyList())
     }
-    return runCatching {
-      BluetoothAdapter.getDefaultAdapter()?.bondedDevices?.map { it.address to (it.name ?: it.address) } ?: emptyList()
-    }.getOrDefault(emptyList())
   }
 
   var businessName by remember(config.businessName) { mutableStateOf(config.businessName) }
@@ -694,15 +700,22 @@ private fun SettingsTab(
               )
             }
           }
-          val printers = bondedPrinters()
-          if (printers.isEmpty()) {
+          if (!hasBtPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            OutlinedButton(
+              onClick = { btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT) },
+              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("printer_grant_bt_button"),
+            ) {
+              Text("Permitir acceso a Bluetooth", textAlign = TextAlign.Center)
+            }
+          } else if (bondedPrinters.isEmpty()) {
             Text(
-              text = "No hay dispositivos vinculados. Empareja la Mr Boss desde Ajustes > Bluetooth de Android.",
+              text = "No hay dispositivos vinculados. Empareja la impresora desde Ajustes > Bluetooth de Android.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           } else {
-            printers.forEach { (mac, name) ->
+            bondedPrinters.forEach { (mac, name) ->
               OutlinedButton(
                 onClick = { onSelectPrinter(mac) {} },
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
@@ -1198,7 +1211,8 @@ private fun UsersManagementTab(
       }
     } else {
       state.users.forEach { user ->
-        val isAdmin = user.role.equals("ADMIN", ignoreCase = true)
+        val isOwner = user.role.equals("OWNER", ignoreCase = true)
+        val isAdmin = isOwner || user.role.equals("ADMIN", ignoreCase = true)
         item(key = user.id) {
           Card(
             shape = MaterialTheme.shapes.medium,
@@ -1228,7 +1242,7 @@ private fun UsersManagementTab(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                   StatusPill(
-                    text = if (isAdmin) "Administrador" else "Vendedor",
+                    text = if (isOwner) "Dueño" else if (isAdmin) "Administrador" else "Vendedor",
                     color = if (isAdmin) Color(0xFF064E3B) else nexo.navy,
                     containerColor = if (isAdmin) nexo.profitContainer else Color(0xFFE0E7FF),
                   )

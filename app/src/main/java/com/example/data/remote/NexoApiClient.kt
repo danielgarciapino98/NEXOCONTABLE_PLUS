@@ -1,5 +1,9 @@
 package com.example.data.remote
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -9,6 +13,13 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.Socket
+import java.net.URI
+import java.net.URL
 import java.util.concurrent.TimeUnit
 
 class NexoApiClient(
@@ -17,6 +28,7 @@ class NexoApiClient(
     .readTimeout(15, TimeUnit.SECONDS)
     .writeTimeout(15, TimeUnit.SECONDS)
     .build(),
+  private val context: Context? = null,
 ) {
   private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
@@ -74,9 +86,14 @@ class NexoApiClient(
     }
   }
 
-  suspend fun getUsers(baseUrl: String, token: String): Result<List<ServerUserDto>> = withContext(Dispatchers.IO) {
+  suspend fun getUsers(
+    baseUrl: String,
+    token: String,
+    includeInactive: Boolean = false,
+  ): Result<List<ServerUserDto>> = withContext(Dispatchers.IO) {
     runCatching {
-      val raw = execute("GET", baseUrl, "/users", token = token, bodyJson = null)
+      val path = if (includeInactive) "/users?include_inactive=true" else "/users"
+      val raw = execute("GET", baseUrl, path, token = token, bodyJson = null)
       ServerJsonParser.parseUsers(raw)
     }
   }
@@ -88,6 +105,8 @@ class NexoApiClient(
     displayName: String,
     password: String,
     roleCode: String,
+    assignedStoreIds: List<Long> = emptyList(),
+    avatarBase64: String? = null,
   ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
       val body = JSONObject().apply {
@@ -95,9 +114,64 @@ class NexoApiClient(
         put("display_name", displayName.trim())
         put("password", password)
         put("role_code", roleCode.trim().uppercase())
+        if (assignedStoreIds.isNotEmpty()) {
+          put("assigned_store_ids", JSONArray().apply { assignedStoreIds.forEach { put(it) } })
+        }
+        if (!avatarBase64.isNullOrBlank()) {
+          put("avatar_base64", avatarBase64)
+        }
       }.toString()
       execute("POST", baseUrl, "/users", token = token, bodyJson = body)
       Unit
+    }
+  }
+
+  suspend fun updateUser(
+    baseUrl: String,
+    token: String,
+    userId: Long,
+    displayName: String? = null,
+    username: String? = null,
+    roleCode: String? = null,
+    isActive: Boolean? = null,
+    assignedStoreIds: List<Long>? = null,
+  ): Result<ServerUserDto> = withContext(Dispatchers.IO) {
+    runCatching {
+      val body = JSONObject().apply {
+        if (displayName != null) put("display_name", displayName.trim())
+        if (username != null) put("username", username.trim().lowercase())
+        if (roleCode != null) put("role_code", roleCode.trim().uppercase())
+        if (isActive != null) put("is_active", isActive)
+        if (assignedStoreIds != null) {
+          put("assigned_store_ids", JSONArray().apply { assignedStoreIds.forEach { put(it) } })
+        }
+      }.toString()
+      val raw = execute("PATCH", baseUrl, "/users/$userId", token = token, bodyJson = body)
+      val obj = JSONObject(raw)
+      if (obj.has("user")) ServerJsonParser.parseUserObject(obj.getJSONObject("user"))
+      else ServerJsonParser.parseUserObject(obj)
+    }
+  }
+
+  suspend fun deleteUser(baseUrl: String, token: String, userId: Long): Result<String> = withContext(Dispatchers.IO) {
+    runCatching {
+      val raw = execute("DELETE", baseUrl, "/users/$userId", token = token, bodyJson = null)
+      runCatching { JSONObject(raw).optString("message") }.getOrDefault("").ifBlank { "Usuario actualizado" }
+    }
+  }
+
+  suspend fun uploadUserAvatar(
+    baseUrl: String,
+    token: String,
+    userId: Long,
+    imageBase64: String,
+  ): Result<String?> = withContext(Dispatchers.IO) {
+    runCatching {
+      val body = JSONObject().apply {
+        put("image_base64", imageBase64)
+      }.toString()
+      val raw = execute("POST", baseUrl, "/users/$userId/avatar", token = token, bodyJson = body)
+      JSONObject(raw).optString("avatar_url").takeIf { it.isNotBlank() && it != "null" }
     }
   }
 
@@ -196,6 +270,32 @@ class NexoApiClient(
     }
   }
 
+  suspend fun getCategories(baseUrl: String, token: String): Result<List<ServerCategoryDto>> = withContext(Dispatchers.IO) {
+    runCatching {
+      val raw = execute("GET", baseUrl, "/categories", token = token, bodyJson = null)
+      ServerJsonParser.parseCategories(raw)
+    }
+  }
+
+  suspend fun createCategory(baseUrl: String, token: String, name: String): Result<ServerCategoryDto> = withContext(Dispatchers.IO) {
+    runCatching {
+      val body = JSONObject().apply { put("name", name.trim()) }.toString()
+      val raw = execute("POST", baseUrl, "/categories", token = token, bodyJson = body)
+      val obj = JSONObject(raw)
+      ServerCategoryDto(
+        id = obj.optLong("id", 0L),
+        name = obj.optString("name", name.trim()),
+      )
+    }
+  }
+
+  suspend fun deleteCategory(baseUrl: String, token: String, categoryId: Long): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      execute("DELETE", baseUrl, "/categories/$categoryId", token = token, bodyJson = null)
+      Unit
+    }
+  }
+
   suspend fun getAllProducts(baseUrl: String, token: String): Result<List<ServerProductDto>> = withContext(Dispatchers.IO) {
     runCatching {
       val all = mutableListOf<ServerProductDto>()
@@ -236,7 +336,44 @@ class NexoApiClient(
         put("initial_quantity", initialQuantity)
       }.toString()
       val raw = execute("POST", baseUrl, "/products", token = token, bodyJson = body)
-      JSONObject(raw).getLong("product_id")
+      val obj = JSONObject(raw)
+      if (obj.has("product_id")) obj.getLong("product_id") else obj.getLong("id")
+    }
+  }
+
+  suspend fun updateProduct(
+    baseUrl: String,
+    token: String,
+    productId: Long,
+    code: String? = null,
+    name: String? = null,
+    description: String? = null,
+    category: String? = null,
+    costPriceCents: Long? = null,
+    salePriceCents: Long? = null,
+    minStock: Double? = null,
+    isActive: Boolean? = null,
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val body = JSONObject().apply {
+        if (code != null) put("code", code.trim())
+        if (name != null) put("name", name.trim())
+        if (description != null) put("description", description.trim())
+        if (category != null) put("category", category.trim().ifEmpty { "General" })
+        if (costPriceCents != null) put("cost_price_cents", costPriceCents)
+        if (salePriceCents != null) put("sale_price_cents", salePriceCents)
+        if (minStock != null) put("min_stock", minStock)
+        if (isActive != null) put("is_active", isActive)
+      }.toString()
+      execute("PATCH", baseUrl, "/products/$productId", token = token, bodyJson = body)
+      Unit
+    }
+  }
+
+  suspend fun deleteProduct(baseUrl: String, token: String, productId: Long): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      execute("DELETE", baseUrl, "/products/$productId", token = token, bodyJson = null)
+      Unit
     }
   }
 
@@ -254,10 +391,59 @@ class NexoApiClient(
     }
   }
 
+  suspend fun getStoreInventory(baseUrl: String, token: String, storeId: Long): Result<List<ServerStoreInventoryItemDto>> = withContext(Dispatchers.IO) {
+    runCatching {
+      val raw = execute("GET", baseUrl, "/inventory/store/$storeId", token = token, bodyJson = null)
+      ServerJsonParser.parseStoreInventory(raw, storeId)
+    }
+  }
+
+  suspend fun getLowStockAlerts(baseUrl: String, token: String): Result<List<ServerLowStockAlertDto>> = withContext(Dispatchers.IO) {
+    runCatching {
+      val raw = execute("GET", baseUrl, "/inventory/low-stock", token = token, bodyJson = null)
+      ServerJsonParser.parseLowStockAlerts(raw)
+    }
+  }
+
   suspend fun getMyInventory(baseUrl: String, token: String): Result<List<ServerMyInventoryItemDto>> = withContext(Dispatchers.IO) {
     runCatching {
       val raw = execute("GET", baseUrl, "/inventory/mine", token = token, bodyJson = null)
       ServerJsonParser.parseMyInventory(raw)
+    }
+  }
+
+  suspend fun postTransferRaw(baseUrl: String, token: String, payloadJson: String): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      execute("POST", baseUrl, "/inventory/transfers", token = token, bodyJson = payloadJson)
+      Unit
+    }
+  }
+
+  suspend fun postShrinkage(
+    baseUrl: String,
+    token: String,
+    operationId: String,
+    storeId: Long?,
+    productId: Long,
+    quantity: Double,
+    reason: String,
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val body = JSONObject().apply {
+        put("operation_id", operationId)
+        if (storeId != null && storeId > 0L) put("store_id", storeId) else put("store_id", JSONObject.NULL)
+        put("product_id", productId)
+        put("quantity", quantity)
+        put("items", JSONArray().apply {
+          put(JSONObject().apply {
+            put("product_id", productId)
+            put("quantity", quantity)
+          })
+        })
+        put("reason", reason.trim())
+      }.toString()
+      execute("POST", baseUrl, "/inventory/shrinkage", token = token, bodyJson = body)
+      Unit
     }
   }
 
@@ -273,6 +459,81 @@ class NexoApiClient(
       val path = if (sellerUserId != null) "/inventory/assignments?seller_user_id=$sellerUserId" else "/inventory/assignments"
       val raw = execute("GET", baseUrl, path, token = token, bodyJson = null)
       ServerJsonParser.parseAssignments(raw)
+    }
+  }
+
+  suspend fun getStores(baseUrl: String, token: String): Result<List<ServerStoreDto>> = withContext(Dispatchers.IO) {
+    runCatching {
+      val raw = execute("GET", baseUrl, "/stores", token = token, bodyJson = null)
+      ServerJsonParser.parseStores(raw)
+    }
+  }
+
+  suspend fun createStore(
+    baseUrl: String,
+    token: String,
+    name: String,
+    code: String = "",
+    location: String = "",
+    settings: Map<String, Any> = emptyMap(),
+  ): Result<ServerStoreDto> = withContext(Dispatchers.IO) {
+    runCatching {
+      val body = JSONObject().apply {
+        put("name", name.trim())
+        if (code.isNotBlank()) put("code", code.trim().uppercase())
+        if (location.isNotBlank()) put("location", location.trim())
+        if (settings.isNotEmpty()) put("settings", JSONObject(settings))
+      }.toString()
+      val raw = execute("POST", baseUrl, "/stores", token = token, bodyJson = body)
+      val obj = JSONObject(raw)
+      if (obj.has("store")) ServerJsonParser.parseStoreObject(obj.getJSONObject("store"))
+      else ServerJsonParser.parseStoreObject(obj)
+    }
+  }
+
+  suspend fun updateStore(
+    baseUrl: String,
+    token: String,
+    storeId: Long,
+    name: String? = null,
+    code: String? = null,
+    location: String? = null,
+    isActive: Boolean? = null,
+    settings: JSONObject? = null,
+  ): Result<ServerStoreDto> = withContext(Dispatchers.IO) {
+    runCatching {
+      val body = JSONObject().apply {
+        if (name != null) put("name", name.trim())
+        if (code != null) put("code", code.trim().uppercase())
+        if (location != null) put("location", location.trim())
+        if (isActive != null) put("is_active", isActive)
+        if (settings != null) put("settings", settings)
+      }.toString()
+      val raw = execute("PATCH", baseUrl, "/stores/$storeId", token = token, bodyJson = body)
+      val obj = JSONObject(raw)
+      if (obj.has("store")) ServerJsonParser.parseStoreObject(obj.getJSONObject("store"))
+      else ServerJsonParser.parseStoreObject(obj)
+    }
+  }
+
+  suspend fun deleteStore(baseUrl: String, token: String, storeId: Long): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      execute("DELETE", baseUrl, "/stores/$storeId", token = token, bodyJson = null)
+      Unit
+    }
+  }
+
+  suspend fun assignUserToStore(baseUrl: String, token: String, storeId: Long, userId: Long): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      execute("POST", baseUrl, "/stores/$storeId/users/$userId", token = token, bodyJson = "{}")
+      Unit
+    }
+  }
+
+  suspend fun removeUserFromStore(baseUrl: String, token: String, storeId: Long, userId: Long): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      execute("DELETE", baseUrl, "/stores/$storeId/users/$userId", token = token, bodyJson = null)
+      Unit
     }
   }
 
@@ -313,6 +574,41 @@ class NexoApiClient(
     }
   }
 
+  suspend fun openCycle(baseUrl: String, token: String, notes: String = ""): Result<ServerGlobalCycleDto?> = withContext(Dispatchers.IO) {
+    runCatching {
+      val body = JSONObject().apply { put("notes", notes.trim()) }.toString()
+      val raw = execute("POST", baseUrl, "/cycles/open", token = token, bodyJson = body)
+      ServerJsonParser.parseGlobalCycle(raw)
+    }
+  }
+
+  suspend fun getCurrentCycle(baseUrl: String, token: String): Result<ServerGlobalCycleDto?> = withContext(Dispatchers.IO) {
+    runCatching {
+      val raw = execute("GET", baseUrl, "/cycles/current", token = token, bodyJson = null)
+      ServerJsonParser.parseGlobalCycle(raw)
+    }
+  }
+
+  suspend fun closeCycle(baseUrl: String, token: String, cycleId: Long, notes: String = ""): Result<ServerGlobalCycleDto?> = withContext(Dispatchers.IO) {
+    runCatching {
+      val body = JSONObject().apply { put("notes", notes.trim()) }.toString()
+      val raw = execute("POST", baseUrl, "/cycles/$cycleId/close", token = token, bodyJson = body)
+      ServerJsonParser.parseGlobalCycle(raw)
+    }
+  }
+
+  suspend fun getCurrentShift(baseUrl: String, token: String, storeId: Long? = null): Result<ServerStoreShiftDto?> = withContext(Dispatchers.IO) {
+    runCatching {
+      val path = if (storeId != null && storeId > 0L) "/shifts/current?store_id=$storeId" else "/shifts/current"
+      val raw = execute("GET", baseUrl, path, token = token, bodyJson = null)
+      val trimmed = raw.trim()
+      if (trimmed.isEmpty() || trimmed == "null" || trimmed == "{}") return@runCatching null
+      val obj = JSONObject(trimmed)
+      val inner = obj.optJSONObject("shift") ?: obj
+      ServerJsonParser.parseStoreShiftObject(inner).takeIf { it.id > 0L }
+    }
+  }
+
   suspend fun openShift(
     baseUrl: String,
     token: String,
@@ -322,12 +618,28 @@ class NexoApiClient(
   ): Result<ServerShiftOpenResponse> = withContext(Dispatchers.IO) {
     runCatching {
       val body = JSONObject().apply {
+        put("store_id", registerId)
         put("register_id", registerId)
         put("opening_cash_cents", openingCashCents)
         put("notes", notes)
       }.toString()
       val raw = execute("POST", baseUrl, "/shifts/open", token = token, bodyJson = body)
       ServerJsonParser.parseShiftOpen(raw)
+    }
+  }
+
+  suspend fun closeStoreShift(
+    baseUrl: String,
+    token: String,
+    shiftId: Long,
+    notes: String = "",
+  ): Result<ServerShiftCloseResponse> = withContext(Dispatchers.IO) {
+    runCatching {
+      val body = JSONObject().apply {
+        if (notes.isNotBlank()) put("notes", notes.trim())
+      }.toString()
+      val raw = execute("POST", baseUrl, "/shifts/$shiftId/close", token = token, bodyJson = body)
+      ServerJsonParser.parseShiftClose(raw)
     }
   }
 
@@ -358,6 +670,51 @@ class NexoApiClient(
     }
   }
 
+  suspend fun getPendingClosings(baseUrl: String, token: String): Result<ServerPendingClosingsDto> = withContext(Dispatchers.IO) {
+    runCatching {
+      val raw = execute("GET", baseUrl, "/closings/pending", token = token, bodyJson = null)
+      ServerJsonParser.parsePendingClosings(raw)
+    }
+  }
+
+  suspend fun getShiftAuditPreview(baseUrl: String, token: String, shiftId: Long): Result<ServerShiftAuditPreviewDto> = withContext(Dispatchers.IO) {
+    runCatching {
+      val raw = execute("GET", baseUrl, "/closings/store-shifts/$shiftId/audit-preview", token = token, bodyJson = null)
+      ServerJsonParser.parseShiftAuditPreview(raw)
+    }
+  }
+
+  suspend fun finalizeShiftCount(
+    baseUrl: String,
+    token: String,
+    shiftId: Long,
+    countedCashCents: Long,
+    countedTransferCents: Long,
+    physicalInventory: Map<Long, Double>,
+    notes: String = "",
+  ): Result<ServerFinalizeCountResponse> = withContext(Dispatchers.IO) {
+    runCatching {
+      val physJson = JSONObject().apply {
+        physicalInventory.forEach { (pid, qty) -> put(pid.toString(), qty) }
+      }
+      val body = JSONObject().apply {
+        put("counted_cash_cents", countedCashCents)
+        put("counted_transfer_cents", countedTransferCents)
+        put("physical_inventory", physJson)
+        put("notes", notes.trim())
+      }.toString()
+      val raw = execute("POST", baseUrl, "/closings/store-shifts/$shiftId/finalize-count", token = token, bodyJson = body)
+      ServerJsonParser.parseFinalizeCount(raw)
+    }
+  }
+
+  suspend fun getGlobalCycleSummary(baseUrl: String, token: String, cycleId: Long): Result<ServerGlobalCycleSummaryDto> = withContext(Dispatchers.IO) {
+    runCatching {
+      val raw = execute("GET", baseUrl, "/closings/global/$cycleId/summary", token = token, bodyJson = null)
+      ServerJsonParser.parseGlobalCycleSummary(raw)
+    }
+  }
+
   suspend fun closeGlobal(
     baseUrl: String,
     token: String,
@@ -383,6 +740,34 @@ class NexoApiClient(
     runCatching {
       val raw = execute("POST", baseUrl, "/sales", token = token, bodyJson = payloadJson)
       ServerJsonParser.parseSaleCreate(raw)
+    }
+  }
+
+  suspend fun postSaleReturn(
+    baseUrl: String,
+    token: String,
+    saleId: Long,
+    operationId: String,
+    items: List<Pair<Long, Double>>,
+    refundMethod: String,
+    reason: String,
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val body = JSONObject().apply {
+        put("operation_id", operationId)
+        put("refund_method", refundMethod)
+        put("reason", reason.trim())
+        put("items", JSONArray().apply {
+          items.forEach { (pid, qty) ->
+            put(JSONObject().apply {
+              put("product_id", pid)
+              put("quantity", qty)
+            })
+          }
+        })
+      }.toString()
+      execute("POST", baseUrl, "/sales/$saleId/return", token = token, bodyJson = body)
+      Unit
     }
   }
 
@@ -421,6 +806,44 @@ class NexoApiClient(
     }
   }
 
+  suspend fun diagnoseConnection(baseUrl: String): String = withContext(Dispatchers.IO) {
+    val cleanBase = baseUrl.trim().trimEnd('/')
+    val uri = runCatching { URI(cleanBase) }.getOrNull()
+    val host = uri?.host.orEmpty()
+    val port = if (uri != null && uri.port > 0) uri.port else ServerJsonParser.DEFAULT_PORT
+
+    val netSummary = runCatching {
+      val cm = context?.getSystemService(ConnectivityManager::class.java)
+      val active = cm?.activeNetwork
+      val caps = if (active != null) cm.getNetworkCapabilities(active) else null
+      val transports = buildList {
+        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) add("Wi-Fi")
+        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true) add("Datos")
+        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) add("VPN")
+        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true) add("Ethernet")
+      }
+      val localIps = LanServerDiscovery(context).detectLocalIpv4Addresses()
+      val ipText = if (localIps.isNotEmpty()) localIps.joinToString(",") else "sin IP LAN"
+      val netName = if (transports.isNotEmpty()) transports.joinToString("+") else "sin red"
+      "$netName ($ipText)"
+    }.getOrElse { "desconocida" }
+
+    val tcpSummary = if (host.isBlank()) {
+      "host vacío"
+    } else {
+      runCatching {
+        Socket().use { sock ->
+          sock.connect(InetSocketAddress(host, port), 1500)
+        }
+        "TCP $host:$port OK"
+      }.getOrElse { e ->
+        "TCP $host:$port -> ${e.javaClass.simpleName}: ${e.message ?: "sin detalle"}"
+      }
+    }
+
+    "Red móvil: $netSummary | $tcpSummary"
+  }
+
   private fun execute(
     method: String,
     baseUrl: String,
@@ -429,7 +852,8 @@ class NexoApiClient(
     bodyJson: String?,
   ): String {
     val cleanBase = baseUrl.trimEnd('/')
-    val builder = Request.Builder().url("$cleanBase$path")
+    val fullUrl = "$cleanBase$path"
+    val builder = Request.Builder().url(fullUrl)
     if (!token.isNullOrBlank()) {
       builder.addHeader("Authorization", "Bearer $token")
     }
@@ -441,12 +865,107 @@ class NexoApiClient(
       "PATCH" -> builder.patch(reqBody ?: "{}".toRequestBody(jsonMedia))
       else -> builder.method(method, reqBody)
     }
-    httpClient.newCall(builder.build()).execute().use { resp ->
+    val request = builder.build()
+    val host = runCatching { URI(cleanBase).host }.getOrNull()
+    val isPrivateLan = LanNetworkHelper.isPrivateLanIpv4(host)
+    val isLocalOrLan = isPrivateLan ||
+      host == "127.0.0.1" ||
+      host.equals("localhost", ignoreCase = true)
+    val baseForTarget = if (isLocalOrLan) {
+      httpClient.newBuilder().proxy(Proxy.NO_PROXY).build()
+    } else {
+      httpClient
+    }
+    val lanNet = if (isPrivateLan) {
+      LanNetworkHelper.findWifiOrEthernetNetwork(context, host)
+    } else {
+      null
+    }
+
+    return try {
+      executeWithClient(baseForTarget, request)
+    } catch (okErr: IOException) {
+      val extraErrors = mutableListOf<IOException>()
+      if (isLocalOrLan) {
+        try {
+          return executeWithClient(httpClient, request)
+        } catch (plainOkErr: IOException) {
+          extraErrors.add(plainOkErr)
+        }
+      }
+      try {
+        executeWithHttpUrlConnection(method, fullUrl, token, bodyJson, network = null, bypassProxy = isLocalOrLan)
+      } catch (urlErr: IOException) {
+        if (lanNet != null) {
+          try {
+            executeWithHttpUrlConnection(method, fullUrl, token, bodyJson, network = lanNet, bypassProxy = isLocalOrLan)
+          } catch (lanErr: IOException) {
+            urlErr.addSuppressed(okErr)
+            extraErrors.forEach { urlErr.addSuppressed(it) }
+            urlErr.addSuppressed(lanErr)
+            throw urlErr
+          }
+        } else {
+          urlErr.addSuppressed(okErr)
+          extraErrors.forEach { urlErr.addSuppressed(it) }
+          throw urlErr
+        }
+      }
+    }
+  }
+
+  private fun executeWithClient(client: OkHttpClient, request: Request): String {
+    client.newCall(request).execute().use { resp ->
       val text = resp.body?.string().orEmpty()
       if (!resp.isSuccessful) {
         throw ApiHttpException(resp.code, ServerJsonParser.parseErrorMessage(text, resp.code))
       }
       return text
+    }
+  }
+
+  private fun executeWithHttpUrlConnection(
+    method: String,
+    fullUrl: String,
+    token: String?,
+    bodyJson: String?,
+    network: Network?,
+    bypassProxy: Boolean,
+  ): String {
+    val url = URL(fullUrl)
+    val conn = when {
+      network != null && bypassProxy -> network.openConnection(url, Proxy.NO_PROXY)
+      network != null -> network.openConnection(url)
+      bypassProxy -> url.openConnection(Proxy.NO_PROXY)
+      else -> url.openConnection()
+    } as HttpURLConnection
+
+    return try {
+      conn.requestMethod = method
+      conn.connectTimeout = 5_000
+      conn.readTimeout = 15_000
+      conn.useCaches = false
+      conn.doInput = true
+      if (!token.isNullOrBlank()) {
+        conn.setRequestProperty("Authorization", "Bearer $token")
+      }
+      conn.setRequestProperty("Accept", "application/json")
+      if (method == "POST" || method == "PUT" || method == "PATCH") {
+        val payload = (bodyJson ?: "{}").toByteArray(Charsets.UTF_8)
+        conn.doOutput = true
+        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        conn.setFixedLengthStreamingMode(payload.size)
+        conn.outputStream.use { it.write(payload) }
+      }
+      val code = conn.responseCode
+      val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+      val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+      if (code !in 200..299) {
+        throw ApiHttpException(code, ServerJsonParser.parseErrorMessage(text, code))
+      }
+      text
+    } finally {
+      conn.disconnect()
     }
   }
 }

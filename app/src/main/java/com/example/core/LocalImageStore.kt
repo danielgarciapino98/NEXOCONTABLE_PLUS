@@ -274,4 +274,17 @@ class LocalImageStore(private val context: Context) {
     bitmap.compress(Bitmap.CompressFormat.JPEG, 85, bos)
     return bos.toByteArray()
   }
+
+  suspend fun encodeUriToAvatarBase64(uri: Uri, maxDim: Int = 512): Result<String> = withContext(Dispatchers.IO) {
+    runCatching {
+      val bitmap = decodeEditableBitmapFromUri(uri, maxDim = maxDim).getOrThrow()
+      try {
+        val bos = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 82, bos)
+        Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
+      } finally {
+        bitmap.recycle()
+      }
+    }
+  }
 }

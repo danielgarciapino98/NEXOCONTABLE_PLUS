@@ -282,6 +282,13 @@ class SessionPreferences(private val context: Context) {
     }
   }
 
+  suspend fun replaceSavedCategories(names: List<String>) {
+    val clean = names.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }.toSet()
+    context.nexoDataStore.edit { prefs ->
+      prefs[keySavedCategories] = clean
+    }
+  }
+
   val loggedInUsername: Flow<String?> = context.nexoDataStore.data.map { prefs ->
     prefs[keyLoggedInUser]?.takeIf { it.isNotBlank() }
   }

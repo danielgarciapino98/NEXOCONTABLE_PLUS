@@ -1,5 +1,13 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,6 +35,7 @@ import androidx.compose.material.icons.outlined.Lan
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material.icons.outlined.WifiFind
@@ -52,12 +61,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.example.BuildConfig
 import com.example.data.remote.DiscoveredLanServer
+import com.example.data.remote.LanServerDiscovery
 import com.example.ui.AuthGateState
 import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.NexoLogoImage
@@ -72,6 +85,7 @@ fun AuthScreen(
   onLogin: (username: String, password: String) -> Unit,
   isScanningLan: Boolean = false,
   discoveredServers: List<DiscoveredLanServer> = emptyList(),
+  connectionError: String? = null,
   onScanLanServers: () -> Unit = {},
   onPairWithServer: (rawUrlOrQr: String) -> Unit = {},
   onDisconnectServer: () -> Unit = {},
@@ -128,27 +142,95 @@ fun AuthScreen(
         ) {
           when (authState) {
             AuthGateState.NeedsServerPairing -> {
+              val context = LocalContext.current
               var manualHost by remember { mutableStateOf("") }
               var pairingError by remember { mutableStateOf<String?>(null) }
+              val localIps = remember {
+                runCatching { LanServerDiscovery(context).detectLocalIpv4Addresses() }.getOrDefault(emptyList())
+              }
+              var hasNearbyWifiPermission by remember {
+                mutableStateOf(
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ContextCompat.checkSelfPermission(
+                      context,
+                      Manifest.permission.NEARBY_WIFI_DEVICES,
+                    ) == PackageManager.PERMISSION_GRANTED
+                  } else {
+                    true
+                  }
+                )
+              }
+              val nearbyWifiLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission(),
+              ) { granted ->
+                hasNearbyWifiPermission = granted
+              }
 
               Text(
-                text = "Conectar al Servidor PC",
+                text = "Conectar al Servidor PC (v${BuildConfig.VERSION_NAME})",
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
               )
               Text(
-                text = "Escanea el código QR mostrado por el servidor en Windows o busca en tu red Wi-Fi local (puerto 8765).",
+                text = "Conecta al servidor de Windows en la misma red Wi-Fi buscando automáticamente, escaneando el QR o escribiendo la IP.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
 
+              if (localIps.isNotEmpty()) {
+                Text(
+                  text = "IP Wi-Fi de este móvil: ${localIps.joinToString()}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+
+              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNearbyWifiPermission) {
+                OutlinedButton(
+                  onClick = { nearbyWifiLauncher.launch(Manifest.permission.NEARBY_WIFI_DEVICES) },
+                  shape = RoundedCornerShape(12.dp),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("pair_nearby_wifi_permission_button"),
+                ) {
+                  Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
+                  Spacer(Modifier.width(8.dp))
+                  Text("Permitir acceso a red local")
+                }
+              }
+
               Button(
+                onClick = onScanLanServers,
+                enabled = !isBusy && !isScanningLan,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(50.dp)
+                  .testTag("pair_scan_lan_button"),
+              ) {
+                if (isScanningLan) {
+                  CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                  )
+                  Spacer(Modifier.width(8.dp))
+                  Text("Buscando servidor en Wi-Fi...")
+                } else {
+                  Icon(Icons.Outlined.WifiFind, contentDescription = null, modifier = Modifier.size(20.dp))
+                  Spacer(Modifier.width(8.dp))
+                  Text("Buscar servidor automáticamente")
+                }
+              }
+
+              OutlinedButton(
                 onClick = { showQrScanner = true },
                 enabled = !isBusy,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                   .fillMaxWidth()
-                  .height(50.dp)
+                  .height(48.dp)
                   .testTag("pair_scan_qr_button"),
               ) {
                 Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(20.dp))
@@ -156,29 +238,9 @@ fun AuthScreen(
                 Text("Escanear QR del servidor")
               }
 
-              OutlinedButton(
-                onClick = onScanLanServers,
-                enabled = !isBusy && !isScanningLan,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .height(48.dp)
-                  .testTag("pair_scan_lan_button"),
-              ) {
-                if (isScanningLan) {
-                  CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                  Spacer(Modifier.width(8.dp))
-                  Text("Buscando en red Wi-Fi...")
-                } else {
-                  Icon(Icons.Outlined.WifiFind, contentDescription = null, modifier = Modifier.size(20.dp))
-                  Spacer(Modifier.width(8.dp))
-                  Text("Buscar servidor en Wi-Fi")
-                }
-              }
-
               if (discoveredServers.isNotEmpty()) {
                 Text(
-                  text = "Servidores encontrados:",
+                  text = "Servidores encontrados (toca para conectar):",
                   style = MaterialTheme.typography.labelLarge,
                   fontWeight = FontWeight.SemiBold,
                 )
@@ -219,18 +281,44 @@ fun AuthScreen(
               OutlinedTextField(
                 value = manualHost,
                 onValueChange = { manualHost = it; pairingError = null },
-                label = { Text("IP o URL del servidor (ej: 192.168.1.50:8765)") },
+                label = { Text("IP o URL del servidor (ej: 192.168.0.102)") },
                 leadingIcon = { Icon(Icons.Outlined.Lan, contentDescription = null) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("pair_manual_url_input"),
               )
 
-              if (pairingError != null) {
-                Text(
-                  text = pairingError!!,
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.error,
-                )
+              val effectiveError = pairingError ?: connectionError
+              if (!effectiveError.isNullOrBlank()) {
+                Surface(
+                  shape = RoundedCornerShape(10.dp),
+                  color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f),
+                  modifier = Modifier.fillMaxWidth().testTag("pair_error_banner"),
+                ) {
+                  Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    Text(
+                      text = effectiveError,
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    TextButton(
+                      onClick = {
+                        runCatching {
+                          val intent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:${context.packageName}"),
+                          ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                          context.startActivity(intent)
+                        }
+                      },
+                      modifier = Modifier.testTag("pair_open_app_settings_button"),
+                    ) {
+                      Icon(Icons.Outlined.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                      Spacer(Modifier.width(6.dp))
+                      Text("Abrir permisos de la app")
+                    }
+                  }
+                }
               }
 
               OutlinedButton(
@@ -248,7 +336,7 @@ fun AuthScreen(
                   .height(48.dp)
                   .testTag("pair_manual_connect_button"),
               ) {
-                Text("Conectar manualmente")
+                Text("Conectar con esta IP")
               }
             }
 
@@ -377,7 +465,7 @@ fun AuthScreen(
             )
             Spacer(Modifier.width(6.dp))
             Text(
-              text = "Sincronización LAN • Sesiones por usuario y rol",
+              text = "Sincronización LAN • v${BuildConfig.VERSION_NAME}",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

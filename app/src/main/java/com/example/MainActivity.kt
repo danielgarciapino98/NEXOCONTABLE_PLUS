@@ -248,6 +248,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
             onLogin = viewModel::login,
             isScanningLan = state.isScanningLan,
             discoveredServers = state.discoveredServers,
+            connectionError = state.lastSyncError,
             onScanLanServers = viewModel::scanLanServers,
             onPairWithServer = viewModel::pairWithServer,
             onDisconnectServer = viewModel::disconnectServer,

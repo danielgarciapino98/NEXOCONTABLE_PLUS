@@ -500,4 +500,88 @@ class ServerClientTest {
       server.stop(0)
     }
   }
+
+  @Test
+  fun `LanServerDiscovery probes delayed server responses and probeAndPair records diagnostic errors`() = runBlocking {
+    assertEquals("http://192.168.1.50:8765", ServerJsonParser.normalizeServerUrl("192,168,1,50:8765"))
+    assertEquals(15, ServerJsonParser.parseHealth("""{"status":"ok","products_count":15}""").productsCount)
+
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext("/health") { ex ->
+      Thread.sleep(420L)
+      val body = """{"status":"ok","service":"Nexo Contable Pro Server","database":"ok","timestamp":1000,"products":7}"""
+      ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(body.toByteArray()) }
+    }
+    server.createContext("/connect") { ex ->
+      val body = """{"service":"Nexo Contable Pro Server","api_version":"0.1.0","login_endpoint":"/auth/login","requires_individual_login":true}"""
+      ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(body.toByteArray()) }
+    }
+    server.start()
+
+    val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<NexoApplication>()
+    val discovery = com.example.data.remote.LanServerDiscovery(null)
+    val manager = NexoSyncManager(
+      apiClient = NexoApiClient(),
+      lanDiscovery = discovery,
+      serverPreferences = app.container.serverPreferences,
+      repository = app.container.repository,
+    )
+
+    try {
+      val port = server.address.port
+      val probed = discovery.probeHealth("http://127.0.0.1:$port")
+      assertEquals("http://127.0.0.1:$port", probed?.baseUrl)
+      assertEquals(7, probed?.productsCount)
+
+      val unusedSocket = java.net.ServerSocket(0).use { it.localPort }
+      val failedPair = manager.probeAndPair("127.0.0.1:$unusedSocket")
+      assertTrue(failedPair.isFailure)
+      val errMsg = manager.lastSyncError.value.orEmpty()
+      assertTrue("Expected Spanish connection refusal message, got: $errMsg", errMsg.contains("127.0.0.1:$unusedSocket"))
+      assertTrue("Expected technical detail suffix, got: $errMsg", errMsg.contains("Detalle:"))
+      assertTrue("Expected mobile network TCP diagnostic line, got: $errMsg", errMsg.contains("Red móvil:"))
+
+      // Verify broken system HTTP proxy is bypassed for local/LAN servers
+      val defaultSelector = java.net.ProxySelector.getDefault()
+      val deadProxyPort = java.net.ServerSocket(0).use { it.localPort }
+      java.net.ProxySelector.setDefault(object : java.net.ProxySelector() {
+        override fun select(uri: java.net.URI?): MutableList<java.net.Proxy> =
+          mutableListOf(java.net.Proxy(java.net.Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", deadProxyPort)))
+        override fun connectFailed(uri: java.net.URI?, sa: java.net.SocketAddress?, ioe: java.io.IOException?) = Unit
+      })
+      try {
+        val okPairThroughBrokenProxy = manager.probeAndPair("http://127.0.0.1:$port/connect").getOrThrow()
+        assertEquals("Nexo Contable Pro Server", okPairThroughBrokenProxy.service)
+        assertNull(manager.lastSyncError.value)
+        assertEquals("http://127.0.0.1:$port", discovery.probeHealth("127.0.0.1:$port")?.baseUrl)
+      } finally {
+        java.net.ProxySelector.setDefault(defaultSelector)
+      }
+
+      // Verify ZXing QR encoder/decoder round-trip used by BarcodeScannerDialog
+      val qrPayload = "http://192.168.0.102:8765/connect"
+      val matrix = com.google.zxing.MultiFormatWriter().encode(
+        qrPayload,
+        com.google.zxing.BarcodeFormat.QR_CODE,
+        180,
+        180,
+      )
+      val yuv = ByteArray(matrix.width * matrix.height) { idx ->
+        val x = idx % matrix.width
+        val y = idx / matrix.width
+        if (matrix.get(x, y)) 10.toByte() else 240.toByte()
+      }
+      val src = com.google.zxing.PlanarYUVLuminanceSource(yuv, matrix.width, matrix.height, 0, 0, matrix.width, matrix.height, false)
+      val decoded = com.google.zxing.MultiFormatReader().decode(
+        com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(src))
+      )
+      assertEquals(qrPayload, decoded.text)
+      assertEquals("http://192.168.0.102:8765", ServerJsonParser.normalizeServerUrl(decoded.text))
+    } finally {
+      app.container.serverPreferences.disconnectServer()
+      server.stop(0)
+    }
+  }
 }

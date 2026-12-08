@@ -16,7 +16,7 @@ class AppContainer(application: Application) {
   val database: NexoDatabase by lazy { NexoDatabase.build(application) }
   val sessionPreferences: SessionPreferences by lazy { SessionPreferences(application) }
   val serverPreferences: ServerPreferences by lazy { ServerPreferences(application) }
-  val apiClient: NexoApiClient by lazy { NexoApiClient() }
+  val apiClient: NexoApiClient by lazy { NexoApiClient(context = application) }
   val lanDiscovery: LanServerDiscovery by lazy { LanServerDiscovery(application) }
   val imageStore: LocalImageStore by lazy { LocalImageStore(application) }
   val repository: NexoRepository by lazy {

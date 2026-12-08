@@ -903,10 +903,17 @@ class TicketPrinter(
     val adapter = BluetoothAdapter.getDefaultAdapter()
       ?: throw IllegalStateException("Este dispositivo no tiene Bluetooth.")
     val device: BluetoothDevice = adapter.getRemoteDevice(address)
-    val socket: BluetoothSocket = device.createRfcommSocketToServiceRecord(SPP_UUID)
+    val socket: BluetoothSocket = try {
+      device.createRfcommSocketToServiceRecord(SPP_UUID)
+    } catch (se: SecurityException) {
+      throw IllegalStateException("Falta el permiso de Bluetooth (Dispositivos cercanos) para imprimir.", se)
+    }
     try {
-      adapter.cancelDiscovery()
-      withTimeout(5_000L) { socket.connect() }
+      try {
+        withTimeout(5_000L) { socket.connect() }
+      } catch (se: SecurityException) {
+        throw IllegalStateException("Falta el permiso de Bluetooth (Dispositivos cercanos) para conectar con la impresora.", se)
+      }
       val out: OutputStream = socket.outputStream
       initPrinter(out, encoding)
       testPreview(config, paperWidthMm).lines().flatMap { wrapLine(it, columns) }.forEach { line ->
@@ -958,10 +965,17 @@ class TicketPrinter(
     val adapter = BluetoothAdapter.getDefaultAdapter()
       ?: throw IllegalStateException("Este dispositivo no tiene Bluetooth.")
     val device: BluetoothDevice = adapter.getRemoteDevice(address)
-    val socket: BluetoothSocket = device.createRfcommSocketToServiceRecord(SPP_UUID)
+    val socket: BluetoothSocket = try {
+      device.createRfcommSocketToServiceRecord(SPP_UUID)
+    } catch (se: SecurityException) {
+      throw IllegalStateException("Falta el permiso de Bluetooth (Dispositivos cercanos) para imprimir.", se)
+    }
     try {
-      adapter.cancelDiscovery()
-      withTimeout(5_000L) { socket.connect() }
+      try {
+        withTimeout(5_000L) { socket.connect() }
+      } catch (se: SecurityException) {
+        throw IllegalStateException("Falta el permiso de Bluetooth (Dispositivos cercanos) para conectar con la impresora.", se)
+      }
       val out: OutputStream = socket.outputStream
       initPrinter(out, encoding)
       lines.flatMap { wrapLine(it, columns) }.forEach { line ->

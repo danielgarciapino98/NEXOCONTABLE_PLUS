@@ -84,32 +84,34 @@ import com.example.core.Formatters
 import com.example.data.local.ProductEntity
 import com.example.ui.SaleCartEntry
 import com.example.ui.theme.LocalNexoColors
-import com.google.mlkit.vision.barcode.BarcodeScanner
-import com.google.mlkit.vision.barcode.BarcodeScannerOptions
-import com.google.mlkit.vision.barcode.BarcodeScanning
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.common.InputImage
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.common.HybridBinarizer
 import kotlinx.coroutines.delay
+import java.util.EnumMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
-private val BARCODE_FORMATS = intArrayOf(
-  Barcode.FORMAT_EAN_8,
-  Barcode.FORMAT_EAN_13,
-  Barcode.FORMAT_UPC_A,
-  Barcode.FORMAT_UPC_E,
-  Barcode.FORMAT_CODE_128,
-  Barcode.FORMAT_CODE_39,
-  Barcode.FORMAT_CODE_93,
-  Barcode.FORMAT_ITF,
-  Barcode.FORMAT_CODABAR,
-  Barcode.FORMAT_QR_CODE,
-  Barcode.FORMAT_DATA_MATRIX,
-  Barcode.FORMAT_PDF417,
-  Barcode.FORMAT_AZTEC,
+private val ZXING_FORMATS = listOf(
+  BarcodeFormat.QR_CODE,
+  BarcodeFormat.EAN_8,
+  BarcodeFormat.EAN_13,
+  BarcodeFormat.UPC_A,
+  BarcodeFormat.UPC_E,
+  BarcodeFormat.CODE_128,
+  BarcodeFormat.CODE_39,
+  BarcodeFormat.CODE_93,
+  BarcodeFormat.ITF,
+  BarcodeFormat.CODABAR,
+  BarcodeFormat.DATA_MATRIX,
+  BarcodeFormat.PDF_417,
+  BarcodeFormat.AZTEC,
 )
 
 @Composable
@@ -235,7 +237,7 @@ fun BarcodeScannerDialog(
               .clip(RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
           ) {
-            MlKitCameraView(
+            ZxingCameraView(
               continuousMode = continuousPosMode,
               torchEnabled = torchEnabled,
               zoomRatio = zoomRatio,
@@ -558,7 +560,7 @@ private fun ReticleOverlay(isFlashing: Boolean) {
 }
 
 @Composable
-private fun MlKitCameraView(
+private fun ZxingCameraView(
   continuousMode: Boolean,
   torchEnabled: Boolean,
   zoomRatio: Float,
@@ -567,18 +569,19 @@ private fun MlKitCameraView(
 ) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
-  val scanner: BarcodeScanner = remember {
-    val options = BarcodeScannerOptions.Builder()
-      .setBarcodeFormats(
-        BARCODE_FORMATS.first(),
-        *BARCODE_FORMATS.copyOfRange(1, BARCODE_FORMATS.size),
-      )
-      .build()
-    BarcodeScanning.getClient(options)
+  val reader = remember {
+    MultiFormatReader().apply {
+      val hints = EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
+        put(DecodeHintType.POSSIBLE_FORMATS, ZXING_FORMATS)
+        put(DecodeHintType.TRY_HARDER, true)
+      }
+      setHints(hints)
+    }
   }
   val lastCodeRef = remember { AtomicReference<String?>(null) }
   val lastCodeTimeRef = remember { AtomicLong(0L) }
   val deliveredSingle = remember { AtomicBoolean(false) }
+  val isDisposed = remember { AtomicBoolean(false) }
   var boundCamera by remember { mutableStateOf<Camera?>(null) }
 
   val previewView = remember {
@@ -602,7 +605,7 @@ private fun MlKitCameraView(
 
   LaunchedEffect(boundCamera, torchEnabled) {
     boundCamera?.let { cam ->
-      if (cam.cameraInfo.hasFlashUnit()) {
+      if (runCatching { cam.cameraInfo.hasFlashUnit() }.getOrDefault(false)) {
         runCatching { cam.cameraControl.enableTorch(torchEnabled) }
       }
     }
@@ -615,29 +618,35 @@ private fun MlKitCameraView(
 
   LaunchedEffect(boundCamera) {
     val cam = boundCamera ?: return@LaunchedEffect
-    while (true) {
+    while (!isDisposed.get()) {
       delay(2500L)
+      if (isDisposed.get()) break
       runCatching {
-        val point = previewView.meteringPointFactory.createPoint(
-          (previewView.width / 2f).coerceAtLeast(1f),
-          (previewView.height / 2f).coerceAtLeast(1f),
-        )
-        val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF)
-          .setAutoCancelDuration(2, TimeUnit.SECONDS)
-          .build()
-        cam.cameraControl.startFocusAndMetering(action)
+        if (previewView.width > 0 && previewView.height > 0) {
+          val point = previewView.meteringPointFactory.createPoint(
+            previewView.width / 2f,
+            previewView.height / 2f,
+          )
+          val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF)
+            .setAutoCancelDuration(2, TimeUnit.SECONDS)
+            .build()
+          cam.cameraControl.startFocusAndMetering(action)
+        }
       }
     }
   }
 
   DisposableEffect(lifecycleOwner) {
+    isDisposed.set(false)
     val executor = Executors.newSingleThreadExecutor()
     val future = ProcessCameraProvider.getInstance(context)
     var provider: ProcessCameraProvider? = null
     future.addListener(
       {
+        if (isDisposed.get()) return@addListener
         try {
           val p = future.get()
+          if (isDisposed.get()) return@addListener
           provider = p
           val preview = Preview.Builder().build().also {
             it.surfaceProvider = previewView.surfaceProvider
@@ -646,31 +655,31 @@ private fun MlKitCameraView(
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .build()
           analysis.setAnalyzer(executor) { proxy ->
-            val mediaImage = proxy.image
-            if (mediaImage == null) {
-              proxy.close()
-              return@setAnalyzer
-            }
-            val image = InputImage.fromMediaImage(mediaImage, proxy.imageInfo.rotationDegrees)
-            scanner.process(image)
-              .addOnSuccessListener { barcodes ->
-                val value = barcodes.firstNotNullOfOrNull { it.rawValue?.trim()?.takeIf { v -> v.isNotBlank() } }
-                if (!value.isNullOrBlank()) {
-                  val now = System.currentTimeMillis()
-                  if (continuousMode) {
-                    val prev = lastCodeRef.get()
-                    if (value != prev || now - lastCodeTimeRef.get() >= 1500L) {
-                      lastCodeRef.set(value)
-                      lastCodeTimeRef.set(now)
-                      ContextCompat.getMainExecutor(context).execute { onScanned(value) }
+            try {
+              if (isDisposed.get()) return@setAnalyzer
+              val value = decodeZxingFrame(reader, proxy)
+              if (!value.isNullOrBlank() && !isDisposed.get()) {
+                val now = System.currentTimeMillis()
+                if (continuousMode) {
+                  val prev = lastCodeRef.get()
+                  if (value != prev || now - lastCodeTimeRef.get() >= 1500L) {
+                    lastCodeRef.set(value)
+                    lastCodeTimeRef.set(now)
+                    ContextCompat.getMainExecutor(context).execute {
+                      if (!isDisposed.get()) onScanned(value)
                     }
-                  } else if (deliveredSingle.compareAndSet(false, true)) {
-                    ContextCompat.getMainExecutor(context).execute { onScanned(value) }
+                  }
+                } else if (deliveredSingle.compareAndSet(false, true)) {
+                  ContextCompat.getMainExecutor(context).execute {
+                    if (!isDisposed.get()) onScanned(value)
                   }
                 }
               }
-              .addOnFailureListener { /* frames sin código: se ignoran */ }
-              .addOnCompleteListener { proxy.close() }
+            } catch (_: Throwable) {
+              // Ignorar frames corruptos sin cerrar la app
+            } finally {
+              runCatching { proxy.close() }
+            }
           }
 
           p.unbindAll()
@@ -681,27 +690,98 @@ private fun MlKitCameraView(
             analysis,
           )
           boundCamera = camera
-          if (camera.cameraInfo.hasFlashUnit() && torchEnabled) {
+          if (runCatching { camera.cameraInfo.hasFlashUnit() }.getOrDefault(false) && torchEnabled) {
             runCatching { camera.cameraControl.enableTorch(true) }
           }
-        } catch (e: Exception) {
-          onError("No se pudo iniciar la cámara: ${e.message ?: "no disponible"}")
+        } catch (t: Throwable) {
+          if (!isDisposed.get()) {
+            onError("No se pudo iniciar la cámara: ${t.message ?: "no disponible"}")
+          }
         }
       },
       ContextCompat.getMainExecutor(context),
     )
     onDispose {
+      isDisposed.set(true)
       runCatching {
         if (boundCamera?.cameraInfo?.torchState?.value == TorchState.ON) {
           boundCamera?.cameraControl?.enableTorch(false)
         }
         provider?.unbindAll()
-        scanner.close()
       }
       boundCamera = null
-      executor.shutdownNow()
+      runCatching { executor.shutdownNow() }
     }
   }
 
   AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+}
+
+private fun decodeZxingFrame(
+  reader: MultiFormatReader,
+  proxy: androidx.camera.core.ImageProxy,
+): String? {
+  val width = proxy.width
+  val height = proxy.height
+  if (width <= 0 || height <= 0) return null
+  val yPlane = proxy.planes.firstOrNull() ?: return null
+  val yBuffer = yPlane.buffer
+  val rowStride = yPlane.rowStride
+  val pixelStride = yPlane.pixelStride
+  val yData = ByteArray(width * height)
+
+  yBuffer.rewind()
+  if (rowStride == width && pixelStride == 1 && yBuffer.remaining() >= yData.size) {
+    yBuffer.get(yData, 0, yData.size)
+  } else {
+    val rowBuf = ByteArray(rowStride)
+    for (row in 0 until height) {
+      val rowStart = row * rowStride
+      if (rowStart >= yBuffer.limit()) break
+      yBuffer.position(rowStart)
+      val toRead = minOf(rowStride, yBuffer.remaining())
+      yBuffer.get(rowBuf, 0, toRead)
+      if (pixelStride == 1) {
+        val copyLen = minOf(width, toRead)
+        System.arraycopy(rowBuf, 0, yData, row * width, copyLen)
+      } else {
+        for (col in 0 until width) {
+          val idx = col * pixelStride
+          if (idx < toRead) yData[row * width + col] = rowBuf[idx]
+        }
+      }
+    }
+  }
+
+  tryDecodeYuv(reader, yData, width, height)?.let { return it }
+
+  val rotation = proxy.imageInfo.rotationDegrees
+  if (rotation == 90 || rotation == 270) {
+    val rotated = ByteArray(width * height)
+    for (y in 0 until height) {
+      val yOffset = y * width
+      for (x in 0 until width) {
+        rotated[x * height + (height - 1 - y)] = yData[yOffset + x]
+      }
+    }
+    tryDecodeYuv(reader, rotated, height, width)?.let { return it }
+  }
+  return null
+}
+
+private fun tryDecodeYuv(
+  reader: MultiFormatReader,
+  yuv: ByteArray,
+  width: Int,
+  height: Int,
+): String? {
+  return try {
+    val source = PlanarYUVLuminanceSource(yuv, width, height, 0, 0, width, height, false)
+    val bitmap = BinaryBitmap(HybridBinarizer(source))
+    reader.decodeWithState(bitmap).text?.trim()?.takeIf { it.isNotBlank() }
+  } catch (_: Throwable) {
+    null
+  } finally {
+    reader.reset()
+  }
 }
