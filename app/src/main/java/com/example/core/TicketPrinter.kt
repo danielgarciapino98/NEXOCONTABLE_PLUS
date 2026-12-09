@@ -683,23 +683,22 @@ class TicketPrinter(
       }
 
       val excessUnitsStored = json?.optDouble("excessUnits", 0.0) ?: 0.0
+      val missingUnitsStored = json?.optDouble("missingUnits", 0.0) ?: 0.0
       val cuadreEval = evaluateShiftCuadre(
         cashDiffCents = cashDiff,
         transferDiffCents = transferDiff,
         stockValueCents = stockDiffCents,
         valuationMethod = effectiveValuation,
         excessUnits = excessUnitsStored,
+        missingUnits = missingUnitsStored,
       )
-      val isCompensated = (json?.optBoolean("isCompensated", false) == true) || cuadreEval.isCompensated
 
       lines += separator(cols)
       lines += formatRow("Efectivo esperado:", Formatters.formatMoney(expectedCash, symbol), cols)
       lines += formatRow("Efectivo recogido:", Formatters.formatMoney(countedCash, symbol), cols)
-      if (!isCompensated) {
-        lines += formatRow("Dif. efectivo:", Formatters.formatMoney(cashDiff, symbol, includeSign = true), cols)
-        if (totalDigital > 0L || reportedTransf > 0L) {
-          lines += formatRow("Dif. transfer.:", Formatters.formatMoney(transferDiff, symbol, includeSign = true), cols)
-        }
+      lines += formatRow("Dif. efectivo:", Formatters.formatMoney(cashDiff, symbol, includeSign = true), cols)
+      if (totalDigital > 0L || reportedTransf > 0L) {
+        lines += formatRow("Dif. transfer.:", Formatters.formatMoney(transferDiff, symbol, includeSign = true), cols)
       }
 
       val statusSummary = buildList {
@@ -710,25 +709,18 @@ class TicketPrinter(
         }
         if (transferDiff < 0L) add("FALTANTE TRANSF.: ${Formatters.formatMoney(-transferDiff, symbol)}")
         else if (transferDiff > 0L) add("SOBRANTE TRANSF.: +${Formatters.formatMoney(transferDiff, symbol)}")
-        if (stockDiffCents < 0L) add("FALTANTE MERC.: ${Formatters.formatMoney(-stockDiffCents, symbol)}")
-        else if (stockDiffCents > 0L) add("SOBRANTE MERC.: +${Formatters.formatMoney(stockDiffCents, symbol)}")
+        if (missingUnitsStored > 0.0001) add("FALTANTE MERC.: ${Formatters.formatQuantity(missingUnitsStored)} u.")
+        if (excessUnitsStored > 0.0001) add("SOBRANTE MERC.: +${Formatters.formatQuantity(excessUnitsStored)} u.")
+        if (stockDiffCents < 0L) add("VAL. FALT. MERC.: ${Formatters.formatMoney(-stockDiffCents, symbol)}")
+        else if (stockDiffCents > 0L) add("VAL. SOBR. MERC.: +${Formatters.formatMoney(stockDiffCents, symbol)}")
       }
       lines += separator(cols)
-      when {
-        cashDiff == 0L && transferDiff == 0L && stockDiffCents == 0L && writeOffCents == 0L -> {
-          lines += "RESULTADO: TURNO CUADRADO"
-        }
-        isCompensated -> {
-          lines += "RESULTADO: CUADRE COMPENSADO"
-          val compReason = cuadreEval.reason.ifBlank { "Dinero extra cubre faltante merc. ($valLabel)" }
-          lines += wrapLine(compReason, cols)
-          lines += formatRow("Balance neto:", Formatters.formatMoney(cuadreEval.netBalanceCents, symbol), cols)
-        }
-        else -> {
-          lines += "RESULTADO DEL CUADRE:"
-          statusSummary.forEach { lines += wrapLine(it, cols) }
-          lines += formatRow("Balance neto:", Formatters.formatMoney(cuadreEval.netBalanceCents, symbol, includeSign = true), cols)
-        }
+      if (cuadreEval.isBalanced) {
+        lines += "RESULTADO: TURNO CUADRADO"
+      } else {
+        lines += "RESULTADO: DESCUADRE"
+        statusSummary.forEach { lines += wrapLine(it, cols) }
+        lines += formatRow("Balance neto ($valLabel):", Formatters.formatMoney(cuadreEval.netBalanceCents, symbol, includeSign = true), cols)
       }
       if (shift.notes.isNotBlank()) lines += wrapLine("Notas: ${shift.notes}", cols)
       lines += separator(cols)
@@ -939,14 +931,16 @@ class TicketPrinter(
         stockValueCents = stockDiffCents,
         valuationMethod = valuationMethod,
         excessUnits = diffLines.filter { it.second > 0.0001 }.sumOf { it.second },
+        missingUnits = diffLines.filter { it.second < -0.0001 }.sumOf { -it.second },
       )
       lines += separator(cols)
       lines += formatRow("Dif. mercancía:", Formatters.formatMoney(stockDiffCents, sym, includeSign = true), cols)
       lines += formatRow("BALANCE NETO:", Formatters.formatMoney(cuadre.netBalanceCents, sym, includeSign = true), cols)
-      val statusTxt = when (cuadre.status) {
-        ShiftCuadreStatus.EXACT -> "CUADRE EXACTO"
-        ShiftCuadreStatus.COMPENSATED -> "COMPENSADO"
-        ShiftCuadreStatus.DISCREPANCY -> if (cuadre.netBalanceCents < 0L) "FALTANTE" else "SOBRANTE"
+      val statusTxt = when {
+        cuadre.isBalanced -> "CUADRE EXACTO"
+        cuadre.netBalanceCents < 0L -> "DESCUADRE (FALTANTE)"
+        cuadre.netBalanceCents > 0L -> "DESCUADRE (SOBRANTE)"
+        else -> "DESCUADRE EN CONTEO"
       }
       lines += "Estado: $statusTxt"
       if (diffLines.isNotEmpty()) {

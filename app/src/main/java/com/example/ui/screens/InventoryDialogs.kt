@@ -255,6 +255,8 @@ fun ProductFormDialog(
   titleOverride: String? = null,
   confirmButtonLabel: String = "Guardar",
   activeProductsCount: Int = existingProducts.count { it.isActive },
+  serverBaseUrl: String = "",
+  authToken: String = "",
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -403,6 +405,8 @@ fun ProductFormDialog(
             imagePath = if (removeExistingImage) null else selectedImagePath,
             contentDescription = "Vista previa foto del producto",
             size = 64.dp,
+            serverBaseUrl = serverBaseUrl,
+            authToken = authToken,
           )
           Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

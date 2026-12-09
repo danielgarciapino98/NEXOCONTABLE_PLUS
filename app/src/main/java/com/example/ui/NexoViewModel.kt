@@ -209,6 +209,7 @@ data class NexoAppState(
   val workShifts: List<WorkShiftEntity> = emptyList(),
   val isServerMode: Boolean = false,
   val serverBaseUrl: String = "",
+  val authToken: String = "",
   val connectionStatus: ServerConnectionStatus = ServerConnectionStatus.DISCONNECTED,
   val isSyncing: Boolean = false,
   val isScanningLan: Boolean = false,
@@ -597,6 +598,7 @@ class NexoViewModel(
       workShifts = runtimeMeta.fourth.third,
       isServerMode = inServerMode,
       serverBaseUrl = session.serverBaseUrl,
+      authToken = session.authToken,
       connectionStatus = srv.connectionStatus,
       isSyncing = srv.isSyncing,
       isScanningLan = srv.isScanningLan,
@@ -1535,7 +1537,11 @@ class NexoViewModel(
       _isBusy.value = true
       try {
         if (appState.value.isServerMode && syncManager != null) {
+          val localFilePath = imagePath?.takeIf { it.isNotBlank() && File(it).exists() && File(it).isFile }
+          val imgBytes = localFilePath?.let { imageStore.readFileBytes(it) }
+          val imgB64 = localFilePath?.let { imageStore.encodeFileToBase64(it) }
           if (existingId != null) {
+            val removeImg = imagePath == null && !keepExistingImageWhenNull
             syncManager.updateProduct(
               productId = existingId,
               code = code,
@@ -1545,6 +1551,10 @@ class NexoViewModel(
               costPriceCents = costPriceCents,
               salePriceCents = salePriceCents,
               minStock = minStock,
+              localImagePath = localFilePath ?: imagePath,
+              imageBytes = imgBytes,
+              imageBase64 = imgB64,
+              removeImage = removeImg,
             ).onSuccess {
               notify("Producto actualizado en el servidor")
               onSaved()
@@ -1561,6 +1571,9 @@ class NexoViewModel(
               salePriceCents = salePriceCents,
               minStock = minStock,
               initialQuantity = initialStock,
+              localImagePath = localFilePath ?: imagePath,
+              imageBytes = imgBytes,
+              imageBase64 = imgB64,
             ).onSuccess {
               notify("Producto registrado en Almacén General")
               onSaved()
@@ -1884,6 +1897,9 @@ class NexoViewModel(
       _isBusy.value = true
       try {
         if (appState.value.isServerMode && syncManager != null) {
+          val localFilePath = imagePath?.takeIf { it.isNotBlank() && File(it).exists() && File(it).isFile }
+          val imgBytes = localFilePath?.let { imageStore.readFileBytes(it) }
+          val imgB64 = localFilePath?.let { imageStore.encodeFileToBase64(it) }
           syncManager.createProduct(
             code = code,
             name = name,
@@ -1893,6 +1909,9 @@ class NexoViewModel(
             salePriceCents = salePriceCents,
             minStock = minStock,
             initialQuantity = initialStock,
+            localImagePath = localFilePath ?: imagePath,
+            imageBytes = imgBytes,
+            imageBase64 = imgB64,
           ).onSuccess { createdId ->
             val created = appState.value.products.firstOrNull {
               it.id == createdId || it.code.equals(code.trim(), ignoreCase = true)
@@ -3077,7 +3096,10 @@ class NexoViewModel(
   }
 
   fun reopenLastShift(shiftId: Long, onDone: () -> Unit = {}) {
-    if (!requireAdminAccess("Reabrir turnos")) return
+    if (!appState.value.isOwner && !appState.value.isAdmin && !appState.value.isAccountant) {
+      notify("Reabrir turnos solo está disponible para el dueño o contador.")
+      return
+    }
     if (_isBusy.value) return
     val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
     viewModelScope.launch {
@@ -3086,6 +3108,28 @@ class NexoViewModel(
         repository.reopenLastShift(shiftId, user)
           .onSuccess {
             reconcileSaleCartsWithStock(repository.getStockSnapshot())
+            notify("Turno #$shiftId reabierto correctamente")
+            onDone()
+          }
+          .onFailure { notify(it.message ?: "No se pudo reabrir el turno") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun reopenServerShift(shiftId: Long, notes: String = "", onDone: () -> Unit = {}) {
+    val manager = syncManager ?: return
+    if (!appState.value.canAuditClosing) {
+      notify("Solo el contador o el dueño puede reabrir turnos.")
+      return
+    }
+    if (_isBusy.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        manager.reopenStoreShift(shiftId, notes)
+          .onSuccess {
             notify("Turno #$shiftId reabierto correctamente")
             onDone()
           }
@@ -3922,23 +3966,49 @@ class NexoViewModel(
     viewModelScope.launch {
       _isBusy.value = true
       try {
-        repository.savePaymentAccount(
-          existingId = existingId,
-          holderName = holderName,
-          bankName = bankName,
-          accountOrCardNumber = accountOrCardNumber,
-          phoneNumber = phoneNumber,
-          currencyCode = currencyCode,
-          qrImagePath = qrImagePath,
-          supportsTransfer = supportsTransfer,
-          supportsTransfermovil = supportsTransfermovil,
-          keepExistingQrWhenNull = keepExistingQrWhenNull,
-          callerUsername = caller,
-        ).onSuccess {
-          notify("Cuenta de cobro guardada")
-          onDone()
-        }.onFailure {
-          notify(it.message ?: "Error al guardar cuenta")
+        if (appState.value.isServerMode && syncManager != null) {
+          val localQrFile = qrImagePath?.takeIf { it.isNotBlank() && File(it).exists() && File(it).isFile }
+          val qrBytes = localQrFile?.let { imageStore.readFileBytes(it) }
+          val qrB64 = localQrFile?.let { imageStore.encodeFileToBase64(it) }
+          syncManager.savePaymentAccount(
+            existingId = existingId,
+            holderName = holderName,
+            bankName = bankName,
+            accountOrCardNumber = accountOrCardNumber,
+            phoneNumber = phoneNumber,
+            currencyCode = currencyCode,
+            qrImagePath = localQrFile ?: qrImagePath,
+            qrBytes = qrBytes,
+            qrBase64 = qrB64,
+            supportsTransfer = supportsTransfer,
+            supportsTransfermovil = supportsTransfermovil,
+            keepExistingQrWhenNull = keepExistingQrWhenNull,
+            callerUsername = caller,
+          ).onSuccess {
+            notify("Cuenta de cobro guardada en el servidor")
+            onDone()
+          }.onFailure {
+            notify(it.message ?: "Error al guardar cuenta en el servidor")
+          }
+        } else {
+          repository.savePaymentAccount(
+            existingId = existingId,
+            holderName = holderName,
+            bankName = bankName,
+            accountOrCardNumber = accountOrCardNumber,
+            phoneNumber = phoneNumber,
+            currencyCode = currencyCode,
+            qrImagePath = qrImagePath,
+            supportsTransfer = supportsTransfer,
+            supportsTransfermovil = supportsTransfermovil,
+            keepExistingQrWhenNull = keepExistingQrWhenNull,
+            callerUsername = caller,
+          ).onSuccess {
+            notify("Cuenta de cobro guardada")
+            onDone()
+          }.onFailure {
+            notify(it.message ?: "Error al guardar cuenta")
+          }
         }
       } finally {
         _isBusy.value = false
@@ -3953,9 +4023,15 @@ class NexoViewModel(
     viewModelScope.launch {
       _isBusy.value = true
       try {
-        repository.deletePaymentAccount(id, callerUsername = caller)
-          .onSuccess { notify("Cuenta eliminada") }
-          .onFailure { notify(it.message ?: "Error al eliminar cuenta") }
+        if (appState.value.isServerMode && syncManager != null) {
+          syncManager.deletePaymentAccount(id, callerUsername = caller)
+            .onSuccess { notify("Cuenta eliminada del servidor") }
+            .onFailure { notify(it.message ?: "Error al eliminar cuenta") }
+        } else {
+          repository.deletePaymentAccount(id, callerUsername = caller)
+            .onSuccess { notify("Cuenta eliminada") }
+            .onFailure { notify(it.message ?: "Error al eliminar cuenta") }
+        }
       } finally {
         _isBusy.value = false
       }
@@ -3991,15 +4067,16 @@ class NexoViewModel(
         val transferDiff = json.optLong("transferDifferenceCents", 0L)
         val stockDiff = json.optLong("stockDifferenceCents", 0L)
         val excessUnits = json.optDouble("excessUnits", 0.0)
+        val missingUnits = json.optDouble("missingUnits", 0.0)
         val eval = com.example.core.evaluateShiftCuadre(
           cashDiffCents = cashDiff,
           transferDiffCents = transferDiff,
           stockValueCents = stockDiff,
           valuationMethod = effectiveValuation,
           excessUnits = excessUnits,
+          missingUnits = missingUnits,
         )
-        val isComp = json.optBoolean("isCompensated", false) || eval.isCompensated
-        if (isComp || kotlin.math.abs(eval.netBalanceCents) <= 1L) return@mapNotNull null
+        if (eval.isBalanced) return@mapNotNull null
         val displayName = users.firstOrNull { it.username.equals(shift.username, ignoreCase = true) }
           ?.displayName?.takeIf { it.isNotBlank() } ?: shift.username
         ShiftDiscrepancyAlert(

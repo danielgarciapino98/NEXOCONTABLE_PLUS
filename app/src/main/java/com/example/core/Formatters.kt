@@ -40,36 +40,24 @@ fun evaluateShiftCuadre(
   stockValueCents: Long,
   valuationMethod: String,
   excessUnits: Double = 0.0,
+  missingUnits: Double = 0.0,
 ): ShiftBalanceEvaluation {
   val moneyDiff = cashDiffCents + transferDiffCents
   val netBalance = moneyDiff + stockValueCents
   val atSalePrice = valuationMethod != "COST_PRICE"
   val hasMoneyDiff = cashDiffCents != 0L || transferDiffCents != 0L
-  val isExact = !hasMoneyDiff && stockValueCents == 0L && abs(excessUnits) <= 0.0001
-  val isStockCompensated = atSalePrice &&
-    moneyDiff > 0L &&
-    stockValueCents < 0L &&
-    abs(netBalance) <= 1L &&
-    excessUnits <= 0.0001
-  val isChannelCompensated = hasMoneyDiff &&
-    cashDiffCents != 0L &&
-    transferDiffCents != 0L &&
-    stockValueCents == 0L &&
-    abs(excessUnits) <= 0.0001 &&
-    abs(netBalance) <= 1L
-  val isCompensated = !isExact && (isStockCompensated || isChannelCompensated)
-  val status = when {
-    isExact -> ShiftCuadreStatus.EXACT
-    isCompensated -> ShiftCuadreStatus.COMPENSATED
-    else -> ShiftCuadreStatus.DISCREPANCY
-  }
+  val hasUnitDiff = abs(excessUnits) > 0.0001 || abs(missingUnits) > 0.0001
+  val hasStockDiff = stockValueCents != 0L || hasUnitDiff
+  val isExact = !hasMoneyDiff && !hasStockDiff
+  val status = if (isExact) ShiftCuadreStatus.EXACT else ShiftCuadreStatus.DISCREPANCY
   val reason = when {
-    isStockCompensated -> {
-      val valLabel = if (atSalePrice) "P. venta" else "P. costo"
-      "Dinero adicional cubre faltante de mercancía ($valLabel)"
-    }
-    isChannelCompensated -> "Diferencia entre efectivo y transferencias compensada"
-    else -> ""
+    isExact -> ""
+    hasUnitDiff && hasMoneyDiff ->
+      "La salida de mercancía no coincide con ventas, mermas, efectivo, transferencias y gastos"
+    hasUnitDiff ->
+      "Hay mercancía de más o de menos en el conteo físico; el turno no cuadra"
+    else ->
+      "El efectivo o las transferencias contadas no coinciden con lo esperado"
   }
   return ShiftBalanceEvaluation(
     cashDiffCents = cashDiffCents,
@@ -78,8 +66,8 @@ fun evaluateShiftCuadre(
     stockValueCents = stockValueCents,
     netBalanceCents = netBalance,
     status = status,
-    isBalanced = isExact || isCompensated,
-    isCompensated = isCompensated,
+    isBalanced = isExact,
+    isCompensated = false,
     isStockEvaluatedAtSalePrice = atSalePrice,
     reason = reason,
   )

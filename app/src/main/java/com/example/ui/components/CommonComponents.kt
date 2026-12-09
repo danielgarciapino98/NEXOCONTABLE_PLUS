@@ -107,24 +107,77 @@ fun NexoLogoImage(
 }
 
 @Composable
+fun rememberNexoImageRequest(
+  pathOrUrl: String?,
+  serverBaseUrl: String = "",
+  authToken: String = "",
+  sizePx: Int = 256,
+): ImageRequest? {
+  val context = LocalContext.current
+  return remember(pathOrUrl, serverBaseUrl, authToken, sizePx, context) {
+    val raw = pathOrUrl?.trim().orEmpty()
+    if (raw.isEmpty()) {
+      null
+    } else if (raw.startsWith("data:image", ignoreCase = true)) {
+      val b64 = raw.substringAfter(",", "").trim()
+      val bytes = if (b64.isNotEmpty()) {
+        runCatching { android.util.Base64.decode(b64, android.util.Base64.DEFAULT) }.getOrNull()
+      } else {
+        null
+      }
+      if (bytes != null && bytes.isNotEmpty()) {
+        ImageRequest.Builder(context)
+          .data(bytes)
+          .size(sizePx)
+          .crossfade(false)
+          .build()
+      } else {
+        null
+      }
+    } else {
+      val localFile = java.io.File(raw)
+      if (localFile.exists() && localFile.isFile) {
+        ImageRequest.Builder(context)
+          .data(localFile)
+          .size(sizePx)
+          .crossfade(false)
+          .build()
+      } else {
+        val resolvedUrl = com.example.data.remote.ServerJsonParser.resolveMediaUrl(serverBaseUrl, raw)
+        if (!resolvedUrl.isNullOrBlank() && (resolvedUrl.startsWith("http://", ignoreCase = true) || resolvedUrl.startsWith("https://", ignoreCase = true))) {
+          val builder = ImageRequest.Builder(context)
+            .data(resolvedUrl)
+            .size(sizePx)
+            .crossfade(false)
+          val cleanBase = serverBaseUrl.trim().trimEnd('/')
+          if (authToken.isNotBlank() && (cleanBase.isEmpty() || resolvedUrl.startsWith(cleanBase, ignoreCase = true))) {
+            builder.addHeader("Authorization", "Bearer $authToken")
+          }
+          builder.build()
+        } else {
+          null
+        }
+      }
+    }
+  }
+}
+
+@Composable
 fun ProductThumbnail(
   imagePath: String?,
   contentDescription: String,
   size: Dp = 48.dp,
   modifier: Modifier = Modifier,
+  serverBaseUrl: String = "",
+  authToken: String = "",
 ) {
-  val context = LocalContext.current
   val pxSize = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(96) }
-  val request = remember(imagePath, pxSize, context) {
-    if (imagePath.isNullOrBlank()) null
-    else {
-      ImageRequest.Builder(context)
-        .data(java.io.File(imagePath))
-        .size(pxSize)
-        .crossfade(false)
-        .build()
-    }
-  }
+  val request = rememberNexoImageRequest(
+    pathOrUrl = imagePath,
+    serverBaseUrl = serverBaseUrl,
+    authToken = authToken,
+    sizePx = pxSize,
+  )
   Box(
     modifier = modifier
       .size(size)

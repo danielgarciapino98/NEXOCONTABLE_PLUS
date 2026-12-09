@@ -1483,14 +1483,15 @@ class PdfGenerator(private val context: Context) {
     val totalSalesAll = salesCash + totalDigital + salesCard
 
     val excessUnitsStored = json?.optDouble("excessUnits", 0.0) ?: 0.0
+    val missingUnitsStored = json?.optDouble("missingUnits", 0.0) ?: 0.0
     val cuadreEval = com.example.core.evaluateShiftCuadre(
       cashDiffCents = cashDiff,
       transferDiffCents = transferDiff,
       stockValueCents = stockDiffCents,
       valuationMethod = effectiveValuation,
       excessUnits = excessUnitsStored,
+      missingUnits = missingUnitsStored,
     )
-    val isCompensated = (json?.optBoolean("isCompensated", false) == true) || cuadreEval.isCompensated
 
     val kpis = mutableListOf(
       ReportKpi("Fondo Inicial", Formatters.formatMoney(shift.openingCashCents, sym), navyColor),
@@ -1500,28 +1501,25 @@ class PdfGenerator(private val context: Context) {
       ReportKpi("Salidas Efectivo (Gastos/Compras)", Formatters.formatMoney(totalCashOutflows, sym), redColor),
       ReportKpi("Efectivo Esperado", Formatters.formatMoney(expectedCash, sym), navyColor),
       ReportKpi("Efectivo Contado", Formatters.formatMoney(countedCash, sym), blueColor),
-    )
-    if (!isCompensated) {
-      kpis += ReportKpi(
+      ReportKpi(
         "Diferencia de Efectivo",
         Formatters.formatMoney(cashDiff, sym, includeSign = true),
         if (cashDiff < 0L) redColor else greenColor,
-      )
-    }
-    if (!isCompensated && (writeOffCents != 0L || stockDiffCents != 0L)) {
+      ),
+    )
+    if (writeOffCents != 0L || stockDiffCents != 0L || missingUnitsStored > 0.0001 || excessUnitsStored > 0.0001) {
       val labelSuffix = if (useSaleValuation) "(P. venta)" else "(Costo)"
       kpis += ReportKpi(
         "Impacto Bajas / Inv. $labelSuffix",
         Formatters.formatMoney(if (stockDiffCents != 0L) stockDiffCents else -writeOffCents, sym, includeSign = true),
-        if (writeOffCents > 0L || stockDiffCents < 0L) redColor else greenColor,
+        if (writeOffCents > 0L || stockDiffCents < 0L || missingUnitsStored > 0.0001) redColor else greenColor,
       )
     }
-    if (isCompensated || cashDiff != 0L || transferDiff != 0L || stockDiffCents != 0L) {
+    if (!cuadreEval.isBalanced) {
       kpis += ReportKpi(
-        if (isCompensated) "Cuadre Compensado" else "Balance Neto Cuadre",
-        if (isCompensated) "Balance neto: ${Formatters.formatMoney(cuadreEval.netBalanceCents, sym)}"
-        else Formatters.formatMoney(cuadreEval.netBalanceCents, sym, includeSign = true),
-        if (isCompensated || cuadreEval.netBalanceCents >= 0L) greenColor else redColor,
+        "Balance Neto (Descuadre)",
+        Formatters.formatMoney(cuadreEval.netBalanceCents, sym, includeSign = true),
+        if (cuadreEval.netBalanceCents >= 0L) navyColor else redColor,
       )
     }
 
@@ -1739,45 +1737,38 @@ class PdfGenerator(private val context: Context) {
       listOf("(=) Efectivo esperado", "Saldo teórico en caja", Formatters.formatMoney(expectedCash, sym)),
       listOf("(=) Efectivo contado", "Conteo físico reportado", Formatters.formatMoney(countedCash, sym)),
     )
-    if (!isCompensated) {
-      summaryRows += listOf(
-        "(=) Diferencia efectivo",
-        when {
-          cashDiff == 0L -> "Cuadrado sin diferencia"
-          cashDiff > 0L -> "Sobrante en caja"
-          else -> "Faltante en caja"
-        },
-        Formatters.formatMoney(cashDiff, sym, includeSign = true),
-      )
-    }
+    summaryRows += listOf(
+      "(=) Diferencia efectivo",
+      when {
+        cashDiff == 0L -> "Cuadrado sin diferencia"
+        cashDiff > 0L -> "Sobrante en caja"
+        else -> "Faltante en caja"
+      },
+      Formatters.formatMoney(cashDiff, sym, includeSign = true),
+    )
     if (totalDigital > 0L || reportedTransfers > 0L || returnsTransfer > 0L) {
       val devolSuffix = if (returnsTransfer > 0L) " | Devol. ${Formatters.formatMoney(returnsTransfer, sym)}" else ""
       summaryRows += listOf(
         "Transferencias / Transfermóvil",
         "Sistema ${Formatters.formatMoney(expectedTransfers, sym)} | Rep. ${Formatters.formatMoney(reportedTransfers, sym)}$devolSuffix",
-        if (isCompensated) Formatters.formatMoney(reportedTransfers, sym)
-        else "Dif. ${Formatters.formatMoney(transferDiff, sym, includeSign = true)}",
+        "Dif. ${Formatters.formatMoney(transferDiff, sym, includeSign = true)}",
       )
     }
     if (salesCard > 0L) {
       summaryRows += listOf("Ventas con Tarjeta", "Cobros registrados por tarjeta", Formatters.formatMoney(salesCard, sym))
     }
-    if (!isCompensated && (writeOffCents != 0L || stockDiffCents != 0L)) {
+    if (writeOffCents != 0L || stockDiffCents != 0L || missingUnitsStored > 0.0001 || excessUnitsStored > 0.0001) {
       summaryRows += listOf(
         "Bajas y ajuste inventario",
-        valuationDesc,
+        "$valuationDesc (faltan ${Formatters.formatQuantity(missingUnitsStored)} u., sobran ${Formatters.formatQuantity(excessUnitsStored)} u.)",
         Formatters.formatMoney(if (stockDiffCents != 0L) stockDiffCents else -writeOffCents, sym, includeSign = true),
       )
     }
-    if (isCompensated || cashDiff != 0L || transferDiff != 0L || stockDiffCents != 0L) {
+    if (!cuadreEval.isBalanced) {
       summaryRows += listOf(
-        if (isCompensated) "(=) CUADRE COMPENSADO" else "(=) Balance neto del cuadre",
-        if (isCompensated) {
-          cuadreEval.reason.ifBlank { "Dinero extra cubre faltante de inventario ($valuationDesc)" }
-        } else {
-          "Efectivo + transferencias + diferencia de inventario"
-        },
-        Formatters.formatMoney(cuadreEval.netBalanceCents, sym, includeSign = !isCompensated),
+        "(=) Balance neto (Descuadre)",
+        "Efectivo + transferencias + diferencia de inventario",
+        Formatters.formatMoney(cuadreEval.netBalanceCents, sym, includeSign = true),
       )
     }
     drawStyledTable(
@@ -1785,7 +1776,7 @@ class PdfGenerator(private val context: Context) {
       columns = listOf("Concepto", "Detalle", "Monto"),
       weights = listOf(1.6f, 2.2f, 1.2f),
       rows = summaryRows,
-      highlightLastRow = isCompensated,
+      highlightLastRow = false,
     )
 
     // 2. Denominations Breakdown Table (if bill counter used)

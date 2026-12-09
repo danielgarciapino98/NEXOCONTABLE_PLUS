@@ -164,14 +164,18 @@ fun CuadreResultBanner(
   modifier: Modifier = Modifier,
 ) {
   val nexo = LocalNexoColors.current
-  val containerColor = when (evaluation.status) {
-    ShiftCuadreStatus.EXACT -> nexo.profitContainer
-    ShiftCuadreStatus.COMPENSATED -> nexo.profitContainer.copy(alpha = 0.72f)
-    ShiftCuadreStatus.DISCREPANCY -> if (evaluation.netBalanceCents < 0L) nexo.lossContainer else nexo.warningContainer
+  val hasUnitDiff = missingUnits > 0.0001 || excessUnits > 0.0001
+  val isExact = evaluation.status == ShiftCuadreStatus.EXACT && !hasUnitDiff &&
+    abs(evaluation.moneyDiffCents) <= 1L && abs(evaluation.stockValueCents) <= 1L
+  val containerColor = when {
+    isExact -> nexo.profitContainer
+    evaluation.netBalanceCents < 0L -> nexo.lossContainer
+    else -> nexo.warningContainer
   }
-  val accentColor = when (evaluation.status) {
-    ShiftCuadreStatus.EXACT, ShiftCuadreStatus.COMPENSATED -> nexo.profit
-    ShiftCuadreStatus.DISCREPANCY -> if (evaluation.netBalanceCents < 0L) nexo.loss else nexo.warning
+  val accentColor = when {
+    isExact -> nexo.profit
+    evaluation.netBalanceCents < 0L -> nexo.loss
+    else -> nexo.warning
   }
   Card(
     shape = MaterialTheme.shapes.small,
@@ -181,12 +185,11 @@ fun CuadreResultBanner(
   ) {
     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
       Text(
-        text = when (evaluation.status) {
-          ShiftCuadreStatus.EXACT -> "CUADRE EXACTO"
-          ShiftCuadreStatus.COMPENSATED -> "CUADRE COMPENSADO ($valuationLabel)"
-          ShiftCuadreStatus.DISCREPANCY ->
-            if (evaluation.netBalanceCents < 0L) "FALTANTE NETO ($valuationLabel)"
-            else "SOBRANTE NETO ($valuationLabel)"
+        text = when {
+          isExact -> "CUADRE EXACTO"
+          evaluation.netBalanceCents < 0L -> "DESCUADRE: FALTANTE NETO ($valuationLabel)"
+          evaluation.netBalanceCents > 0L -> "DESCUADRE: SOBRANTE NETO ($valuationLabel)"
+          else -> "DESCUADRE EN CONTEO ($valuationLabel)"
         },
         style = MaterialTheme.typography.labelLarge,
         fontWeight = FontWeight.Bold,
@@ -199,7 +202,7 @@ fun CuadreResultBanner(
           color = MaterialTheme.colorScheme.onSurface,
         )
       }
-      if (missingUnits > 0.0001 || excessUnits > 0.0001) {
+      if (hasUnitDiff) {
         Text(
           text = "Mercancía: faltan ${Formatters.formatQuantity(missingUnits)} u. • sobran ${Formatters.formatQuantity(excessUnits)} u. (${Formatters.formatMoney(evaluation.stockValueCents, currencySymbol, includeSign = true)})",
           style = MaterialTheme.typography.bodySmall,

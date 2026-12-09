@@ -491,6 +491,8 @@ fun SalesScreen(
                     imagePath = product.imagePath,
                     contentDescription = "Foto de ${product.name}",
                     size = 46.dp,
+                    serverBaseUrl = state.serverBaseUrl,
+                    authToken = state.authToken,
                   )
                   Spacer(Modifier.width(10.dp))
                   Column(
@@ -733,6 +735,8 @@ fun SalesScreen(
       currencySymbol = sym,
       paymentAccounts = state.paymentAccounts,
       cashDenominations = matchingDenominations,
+      serverBaseUrl = state.serverBaseUrl,
+      authToken = state.authToken,
       isBusy = isBusy,
       requireAdminForDiscount = isSeller,
       onVerifyAdminPassword = onVerifyAdminPassword,

@@ -68,6 +68,7 @@ import com.example.data.repository.InventoryAuditDraftLine
 import com.example.ui.NexoAppState
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.StatusPill
+import com.example.ui.components.rememberNexoImageRequest
 import com.example.ui.theme.LocalNexoColors
 import java.io.File
 import kotlin.math.abs
@@ -330,9 +331,12 @@ fun PaymentAccountsTab(
     } else {
       val uniqueAccounts = state.paymentAccounts.distinctBy { it.id }
       items(uniqueAccounts, key = { "payment_account_${it.id}" }) { acc ->
-        val qrFile = remember(acc.qrImagePath) {
-          acc.qrImagePath?.let { File(it) }?.takeIf { it.exists() && it.isFile }
-        }
+        val qrRequest = rememberNexoImageRequest(
+          pathOrUrl = acc.qrImagePath,
+          serverBaseUrl = state.serverBaseUrl,
+          authToken = state.authToken,
+          sizePx = 192,
+        )
         Card(
           shape = MaterialTheme.shapes.medium,
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -342,9 +346,9 @@ fun PaymentAccountsTab(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            if (qrFile != null) {
+            if (qrRequest != null) {
               AsyncImage(
-                model = qrFile,
+                model = qrRequest,
                 contentDescription = "QR de ${acc.holderName}",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
@@ -389,6 +393,8 @@ fun PaymentAccountsTab(
       existing = editingAccount,
       defaultCurrency = state.config?.currencyCode ?: "CUP",
       isBusy = isBusy,
+      serverBaseUrl = state.serverBaseUrl,
+      authToken = state.authToken,
       onSaveQrImageUri = onSaveQrImageUri,
       onDismiss = {
         showCreateDialog = false
@@ -436,6 +442,8 @@ private fun PaymentAccountFormDialog(
   existing: PaymentAccountEntity?,
   defaultCurrency: String,
   isBusy: Boolean,
+  serverBaseUrl: String = "",
+  authToken: String = "",
   onSaveQrImageUri: (Uri, (String) -> Unit) -> Unit,
   onDismiss: () -> Unit,
   onSave: (
@@ -536,13 +544,15 @@ private fun PaymentAccountFormDialog(
           Switch(checked = supportsTransfer, onCheckedChange = { supportsTransfer = it })
         }
 
-        val previewFile = remember(selectedQrPath, removeQr) {
-          if (removeQr || selectedQrPath.isNullOrBlank()) null
-          else File(selectedQrPath!!).takeIf { it.exists() && it.isFile }
-        }
-        if (previewFile != null) {
+        val previewRequest = rememberNexoImageRequest(
+          pathOrUrl = if (removeQr) null else selectedQrPath,
+          serverBaseUrl = serverBaseUrl,
+          authToken = authToken,
+          sizePx = 256,
+        )
+        if (previewRequest != null) {
           AsyncImage(
-            model = previewFile,
+            model = previewRequest,
             contentDescription = "Vista previa QR original",
             contentScale = ContentScale.Fit,
             modifier = Modifier
@@ -565,7 +575,7 @@ private fun PaymentAccountFormDialog(
             Spacer(Modifier.width(4.dp))
             Text("Subir QR Transfermóvil", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
           }
-          if (previewFile != null) {
+          if (previewRequest != null) {
             TextButton(onClick = { selectedQrPath = null; removeQr = true }) {
               Text("Quitar QR")
             }

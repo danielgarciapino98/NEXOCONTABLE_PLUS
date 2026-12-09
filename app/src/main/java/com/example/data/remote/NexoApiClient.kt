@@ -8,6 +8,7 @@ import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -195,6 +196,7 @@ class NexoApiClient(
     dateFormatPattern: String = "dd/MM/yyyy",
     reportHeaderInfo: String = "",
     reportFooterNote: String = "Gracias por su preferencia",
+    paymentAccounts: List<ServerPaymentAccountDto>? = null,
   ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
       val body = JSONObject().apply {
@@ -205,6 +207,9 @@ class NexoApiClient(
         put("date_format_pattern", dateFormatPattern)
         put("report_header_info", reportHeaderInfo.trim())
         put("report_footer_note", reportFooterNote.trim())
+        if (paymentAccounts != null) {
+          put("payment_accounts", serializePaymentAccountsArray(paymentAccounts))
+        }
       }.toString()
       execute("PUT", baseUrl, "/business", token = token, bodyJson = body)
       Unit
@@ -323,6 +328,7 @@ class NexoApiClient(
     salePriceCents: Long,
     minStock: Double,
     initialQuantity: Double,
+    imageBase64: String? = null,
   ): Result<Long> = withContext(Dispatchers.IO) {
     runCatching {
       val body = JSONObject().apply {
@@ -334,6 +340,9 @@ class NexoApiClient(
         put("sale_price_cents", salePriceCents)
         put("min_stock", minStock)
         put("initial_quantity", initialQuantity)
+        if (!imageBase64.isNullOrBlank()) {
+          put("image_base64", imageBase64)
+        }
       }.toString()
       val raw = execute("POST", baseUrl, "/products", token = token, bodyJson = body)
       val obj = JSONObject(raw)
@@ -353,6 +362,8 @@ class NexoApiClient(
     salePriceCents: Long? = null,
     minStock: Double? = null,
     isActive: Boolean? = null,
+    imageBase64: String? = null,
+    removeImage: Boolean = false,
   ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
       val body = JSONObject().apply {
@@ -364,9 +375,232 @@ class NexoApiClient(
         if (salePriceCents != null) put("sale_price_cents", salePriceCents)
         if (minStock != null) put("min_stock", minStock)
         if (isActive != null) put("is_active", isActive)
+        if (!imageBase64.isNullOrBlank()) {
+          put("image_base64", imageBase64)
+        } else if (removeImage) {
+          put("remove_image", true)
+          put("image_url", JSONObject.NULL)
+        }
       }.toString()
       execute("PATCH", baseUrl, "/products/$productId", token = token, bodyJson = body)
       Unit
+    }
+  }
+
+  suspend fun uploadProductImage(
+    baseUrl: String,
+    token: String,
+    productId: Long,
+    imageBytes: ByteArray,
+    imageBase64: String? = null,
+  ): Result<String?> = withContext(Dispatchers.IO) {
+    runCatching {
+      val paths = listOf("/products/$productId/image", "/api/products/$productId/image")
+      var lastErr: Throwable? = null
+      for (path in paths) {
+        try {
+          val raw = executeMultipartFile(
+            baseUrl = baseUrl,
+            path = path,
+            token = token,
+            fieldName = "image",
+            fileName = "product_$productId.jpg",
+            mimeType = "image/jpeg",
+            bytes = imageBytes,
+          )
+          val obj = runCatching { JSONObject(raw) }.getOrNull()
+          val url = obj?.let {
+            it.optString("image_url")
+              .ifBlank { it.optString("imageUrl") }
+              .ifBlank { it.optString("image_path") }
+              .ifBlank { it.optString("url") }
+          }?.takeIf { it.isNotBlank() && it != "null" }
+          return@runCatching url
+        } catch (err: ApiHttpException) {
+          lastErr = err
+          if (err.statusCode != 404 && err.statusCode != 405 && err.statusCode != 415 && err.statusCode != 422) {
+            throw err
+          }
+        }
+      }
+      if (!imageBase64.isNullOrBlank()) {
+        val jsonBody = JSONObject().apply { put("image_base64", imageBase64) }.toString()
+        for (path in paths) {
+          try {
+            val raw = execute("POST", baseUrl, path, token = token, bodyJson = jsonBody)
+            val obj = runCatching { JSONObject(raw) }.getOrNull()
+            return@runCatching obj?.optString("image_url")?.takeIf { it.isNotBlank() && it != "null" }
+          } catch (err: ApiHttpException) {
+            lastErr = err
+            if (err.statusCode != 404 && err.statusCode != 405) throw err
+          }
+        }
+      }
+      if (lastErr != null) throw lastErr
+      null
+    }
+  }
+
+  suspend fun deleteProductImage(baseUrl: String, token: String, productId: Long): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      for (path in listOf("/products/$productId/image", "/api/products/$productId/image")) {
+        try {
+          execute("DELETE", baseUrl, path, token = token, bodyJson = null)
+          return@runCatching
+        } catch (err: ApiHttpException) {
+          if (err.statusCode != 404 && err.statusCode != 405) throw err
+        }
+      }
+    }
+  }
+
+  suspend fun getPaymentAccounts(baseUrl: String, token: String): Result<List<ServerPaymentAccountDto>> = withContext(Dispatchers.IO) {
+    runCatching {
+      val paths = listOf("/payment-accounts", "/api/payment-accounts")
+      var lastErr: ApiHttpException? = null
+      for (path in paths) {
+        try {
+          val raw = execute("GET", baseUrl, path, token = token, bodyJson = null)
+          return@runCatching ServerJsonParser.parsePaymentAccounts(raw)
+        } catch (err: ApiHttpException) {
+          lastErr = err
+          if (err.statusCode != 404 && err.statusCode != 405) throw err
+        }
+      }
+      if (lastErr != null) throw lastErr
+      emptyList()
+    }
+  }
+
+  suspend fun upsertPaymentAccount(
+    baseUrl: String,
+    token: String,
+    existingId: Long?,
+    holderName: String,
+    bankName: String,
+    accountOrCardNumber: String,
+    phoneNumber: String,
+    currencyCode: String,
+    supportsTransfer: Boolean,
+    supportsTransfermovil: Boolean,
+    qrBase64: String? = null,
+    removeQr: Boolean = false,
+  ): Result<ServerPaymentAccountDto> = withContext(Dispatchers.IO) {
+    runCatching {
+      val body = JSONObject().apply {
+        put("holder_name", holderName.trim())
+        put("bank_name", bankName.trim())
+        put("account_or_card_number", accountOrCardNumber.trim())
+        put("phone_number", phoneNumber.trim())
+        put("currency_code", currencyCode.trim().uppercase().ifEmpty { "CUP" })
+        put("supports_transfer", supportsTransfer)
+        put("supports_transfermovil", supportsTransfermovil)
+        if (!qrBase64.isNullOrBlank()) {
+          put("qr_base64", qrBase64)
+        } else if (removeQr) {
+          put("remove_qr", true)
+          put("qr_url", JSONObject.NULL)
+        }
+      }.toString()
+      val candidates = if (existingId != null && existingId > 0L) {
+        listOf(
+          "PATCH" to "/payment-accounts/$existingId",
+          "PUT" to "/payment-accounts/$existingId",
+          "PATCH" to "/api/payment-accounts/$existingId",
+          "PUT" to "/api/payment-accounts/$existingId",
+          "POST" to "/payment-accounts",
+          "POST" to "/api/payment-accounts",
+        )
+      } else {
+        listOf(
+          "POST" to "/payment-accounts",
+          "POST" to "/api/payment-accounts",
+        )
+      }
+      var lastErr: ApiHttpException? = null
+      for ((method, path) in candidates) {
+        try {
+          val raw = execute(method, baseUrl, path, token = token, bodyJson = body)
+          val obj = JSONObject(raw)
+          val inner = obj.optJSONObject("account") ?: obj.optJSONObject("payment_account") ?: obj
+          return@runCatching ServerJsonParser.parsePaymentAccountObject(inner)
+        } catch (err: ApiHttpException) {
+          lastErr = err
+          if (err.statusCode != 404 && err.statusCode != 405) throw err
+        }
+      }
+      throw (lastErr ?: ApiHttpException(404, "Endpoint /payment-accounts no disponible"))
+    }
+  }
+
+  suspend fun uploadPaymentAccountQr(
+    baseUrl: String,
+    token: String,
+    accountId: Long,
+    qrBytes: ByteArray,
+    qrBase64: String? = null,
+  ): Result<String?> = withContext(Dispatchers.IO) {
+    runCatching {
+      val paths = listOf("/payment-accounts/$accountId/qr", "/api/payment-accounts/$accountId/qr")
+      var lastErr: Throwable? = null
+      for (path in paths) {
+        try {
+          val raw = executeMultipartFile(
+            baseUrl = baseUrl,
+            path = path,
+            token = token,
+            fieldName = "image",
+            fileName = "qr_$accountId.png",
+            mimeType = "image/png",
+            bytes = qrBytes,
+          )
+          val obj = runCatching { JSONObject(raw) }.getOrNull()
+          val url = obj?.let {
+            it.optString("qr_url")
+              .ifBlank { it.optString("qrUrl") }
+              .ifBlank { it.optString("qr_image_url") }
+              .ifBlank { it.optString("url") }
+          }?.takeIf { it.isNotBlank() && it != "null" }
+          return@runCatching url
+        } catch (err: ApiHttpException) {
+          lastErr = err
+          if (err.statusCode != 404 && err.statusCode != 405 && err.statusCode != 415 && err.statusCode != 422) {
+            throw err
+          }
+        }
+      }
+      if (!qrBase64.isNullOrBlank()) {
+        val jsonBody = JSONObject().apply { put("qr_base64", qrBase64) }.toString()
+        for (path in paths) {
+          try {
+            val raw = execute("POST", baseUrl, path, token = token, bodyJson = jsonBody)
+            val obj = runCatching { JSONObject(raw) }.getOrNull()
+            return@runCatching obj?.optString("qr_url")?.takeIf { it.isNotBlank() && it != "null" }
+          } catch (err: ApiHttpException) {
+            lastErr = err
+            if (err.statusCode != 404 && err.statusCode != 405) throw err
+          }
+        }
+      }
+      if (lastErr != null) throw lastErr
+      null
+    }
+  }
+
+  suspend fun deletePaymentAccount(baseUrl: String, token: String, accountId: Long): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val paths = listOf("/payment-accounts/$accountId", "/api/payment-accounts/$accountId")
+      var lastErr: ApiHttpException? = null
+      for (path in paths) {
+        try {
+          execute("DELETE", baseUrl, path, token = token, bodyJson = null)
+          return@runCatching
+        } catch (err: ApiHttpException) {
+          lastErr = err
+          if (err.statusCode != 404 && err.statusCode != 405) throw err
+        }
+      }
+      if (lastErr != null) throw lastErr
     }
   }
 
@@ -708,6 +942,39 @@ class NexoApiClient(
     }
   }
 
+  suspend fun reopenStoreShift(
+    baseUrl: String,
+    token: String,
+    shiftId: Long,
+    notes: String = "",
+  ): Result<ServerStoreShiftDto?> = withContext(Dispatchers.IO) {
+    runCatching {
+      val body = JSONObject().apply {
+        if (notes.isNotBlank()) put("notes", notes.trim())
+      }.toString()
+      val paths = listOf(
+        "/closings/store-shifts/$shiftId/reopen",
+        "/shifts/$shiftId/reopen",
+        "/closings/store-shifts/$shiftId/reopen-count",
+      )
+      var lastErr: ApiHttpException? = null
+      for (path in paths) {
+        try {
+          val raw = execute("POST", baseUrl, path, token = token, bodyJson = body)
+          val trimmed = raw.trim()
+          if (trimmed.isEmpty() || trimmed == "null" || trimmed == "{}") return@runCatching null
+          val obj = JSONObject(trimmed)
+          val inner = obj.optJSONObject("shift") ?: obj
+          return@runCatching ServerJsonParser.parseStoreShiftObject(inner).takeIf { it.id > 0L }
+        } catch (err: ApiHttpException) {
+          lastErr = err
+          if (err.statusCode != 404 && err.statusCode != 405) throw err
+        }
+      }
+      throw (lastErr ?: ApiHttpException(404, "Endpoint de reapertura de turno no disponible en el servidor"))
+    }
+  }
+
   suspend fun getGlobalCycleSummary(baseUrl: String, token: String, cycleId: Long): Result<ServerGlobalCycleSummaryDto> = withContext(Dispatchers.IO) {
     runCatching {
       val raw = execute("GET", baseUrl, "/closings/global/$cycleId/summary", token = token, bodyJson = null)
@@ -966,6 +1233,61 @@ class NexoApiClient(
       text
     } finally {
       conn.disconnect()
+    }
+  }
+
+  private fun executeMultipartFile(
+    baseUrl: String,
+    path: String,
+    token: String?,
+    fieldName: String,
+    fileName: String,
+    mimeType: String,
+    bytes: ByteArray,
+  ): String {
+    val cleanBase = baseUrl.trimEnd('/')
+    val fullUrl = "$cleanBase$path"
+    val body = MultipartBody.Builder()
+      .setType(MultipartBody.FORM)
+      .addFormDataPart(fieldName, fileName, bytes.toRequestBody(mimeType.toMediaType()))
+      .build()
+    val builder = Request.Builder().url(fullUrl).post(body)
+    if (!token.isNullOrBlank()) {
+      builder.addHeader("Authorization", "Bearer $token")
+    }
+    val request = builder.build()
+    val host = runCatching { URI(cleanBase).host }.getOrNull()
+    val isPrivateLan = LanNetworkHelper.isPrivateLanIpv4(host)
+    val isLocalOrLan = isPrivateLan ||
+      host == "127.0.0.1" ||
+      host.equals("localhost", ignoreCase = true)
+    val clientToUse = if (isLocalOrLan) {
+      httpClient.newBuilder().proxy(Proxy.NO_PROXY).build()
+    } else {
+      httpClient
+    }
+    return executeWithClient(clientToUse, request)
+  }
+
+  private fun serializePaymentAccountsArray(accounts: List<ServerPaymentAccountDto>): JSONArray {
+    return JSONArray().apply {
+      accounts.forEach { acc ->
+        put(JSONObject().apply {
+          put("id", acc.id)
+          put("holder_name", acc.holderName)
+          put("bank_name", acc.bankName)
+          put("account_or_card_number", acc.accountOrCardNumber)
+          put("last_four_digits", acc.lastFourDigits)
+          put("phone_number", acc.phoneNumber)
+          put("currency_code", acc.currencyCode)
+          if (!acc.qrUrl.isNullOrBlank()) put("qr_url", acc.qrUrl)
+          if (!acc.qrBase64.isNullOrBlank()) put("qr_base64", acc.qrBase64)
+          put("supports_transfer", acc.supportsTransfer)
+          put("supports_transfermovil", acc.supportsTransfermovil)
+          put("is_active", acc.isActive)
+          put("created_at", acc.createdAt)
+        })
+      }
     }
   }
 }

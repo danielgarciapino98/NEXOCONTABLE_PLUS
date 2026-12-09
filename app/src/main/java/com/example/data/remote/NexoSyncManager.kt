@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -535,6 +536,7 @@ class NexoSyncManager(
         serverProducts = products,
         warehouseStock = warehouseMap,
         fullReplace = true,
+        serverBaseUrl = cfg.serverBaseUrl,
       )
 
       // 5. Low-stock Alerts (OWNER, WAREHOUSE)
@@ -641,7 +643,9 @@ class NexoSyncManager(
         _serverAssignments.value = emptyList()
       }
 
+      var remoteBizConfig: ServerBusinessConfigDto? = null
       apiClient.getBusinessConfig(cfg.serverBaseUrl, cfg.authToken).onSuccess { remoteBiz ->
+        remoteBizConfig = remoteBiz
         if (remoteBiz.businessName.isNotBlank()) {
           repository.ensureServerBusinessConfig(
             businessName = remoteBiz.businessName,
@@ -655,6 +659,8 @@ class NexoSyncManager(
           )
         }
       }
+
+      syncPaymentAccountsFromServer(cfg, delta, remoteBizConfig)
 
       serverPreferences.setLastSyncMs(System.currentTimeMillis())
       _connectionStatus.value = ServerConnectionStatus.ONLINE
@@ -732,7 +738,19 @@ class NexoSyncManager(
         repository.replaceSyncedCategories(delta.categories.map { it.name })
       }
       if (delta.products.isNotEmpty()) {
-        repository.upsertSyncedProducts(delta.products, warehouseStock = null, fullReplace = false)
+        repository.upsertSyncedProducts(
+          serverProducts = delta.products,
+          warehouseStock = null,
+          fullReplace = false,
+          serverBaseUrl = cfg.serverBaseUrl,
+        )
+      }
+      if (delta.paymentAccounts.isNotEmpty()) {
+        repository.replaceSyncedPaymentAccounts(delta.paymentAccounts, cfg.serverBaseUrl)
+      } else {
+        apiClient.getPaymentAccounts(cfg.serverBaseUrl, cfg.authToken).onSuccess { accounts ->
+          repository.replaceSyncedPaymentAccounts(accounts, cfg.serverBaseUrl)
+        }
       }
       if (delta.stores.isNotEmpty()) {
         syncStoresAndRegisters(delta.stores)
@@ -943,6 +961,9 @@ class NexoSyncManager(
     salePriceCents: Long,
     minStock: Double,
     initialQuantity: Double,
+    localImagePath: String? = null,
+    imageBytes: ByteArray? = null,
+    imageBase64: String? = null,
   ): Result<Long> = runCatching {
     val cfg = serverPreferences.getConfig()
     val productId = apiClient.createProduct(
@@ -956,8 +977,20 @@ class NexoSyncManager(
       salePriceCents = salePriceCents,
       minStock = minStock,
       initialQuantity = initialQuantity,
+      imageBase64 = imageBase64,
     ).getOrThrow()
+    var uploadedResolvedUrl: String? = null
+    if (imageBytes != null && imageBytes.isNotEmpty()) {
+      apiClient.uploadProductImage(cfg.serverBaseUrl, cfg.authToken, productId, imageBytes, imageBase64)
+        .onSuccess { rawUrl ->
+          uploadedResolvedUrl = ServerJsonParser.resolveMediaUrl(cfg.serverBaseUrl, rawUrl)
+        }
+    }
     pullAll()
+    val fallbackImg = uploadedResolvedUrl ?: localImagePath
+    if (!fallbackImg.isNullOrBlank()) {
+      repository.updateProductImagePath(productId, fallbackImg, clear = false)
+    }
     productId
   }
 
@@ -971,6 +1004,10 @@ class NexoSyncManager(
     salePriceCents: Long? = null,
     minStock: Double? = null,
     isActive: Boolean? = null,
+    localImagePath: String? = null,
+    imageBytes: ByteArray? = null,
+    imageBase64: String? = null,
+    removeImage: Boolean = false,
   ): Result<Unit> = runCatching {
     val cfg = serverPreferences.getConfig()
     apiClient.updateProduct(
@@ -985,8 +1022,191 @@ class NexoSyncManager(
       salePriceCents = salePriceCents,
       minStock = minStock,
       isActive = isActive,
+      imageBase64 = imageBase64,
+      removeImage = removeImage,
     ).getOrThrow()
+    var uploadedResolvedUrl: String? = null
+    if (removeImage) {
+      apiClient.deleteProductImage(cfg.serverBaseUrl, cfg.authToken, productId)
+      repository.updateProductImagePath(productId, null, clear = true)
+    } else if (imageBytes != null && imageBytes.isNotEmpty()) {
+      apiClient.uploadProductImage(cfg.serverBaseUrl, cfg.authToken, productId, imageBytes, imageBase64)
+        .onSuccess { rawUrl ->
+          uploadedResolvedUrl = ServerJsonParser.resolveMediaUrl(cfg.serverBaseUrl, rawUrl)
+        }
+      val immediatePath = uploadedResolvedUrl ?: localImagePath
+      if (!immediatePath.isNullOrBlank()) {
+        repository.updateProductImagePath(productId, immediatePath, clear = false)
+      }
+    } else if (!localImagePath.isNullOrBlank()) {
+      repository.updateProductImagePath(productId, localImagePath, clear = false)
+    }
     pullAll()
+    if (removeImage) {
+      repository.updateProductImagePath(productId, null, clear = true)
+    } else {
+      val fallbackImg = uploadedResolvedUrl ?: localImagePath
+      if (!fallbackImg.isNullOrBlank()) {
+        repository.updateProductImagePath(productId, fallbackImg, clear = false)
+      }
+    }
+  }
+
+  suspend fun savePaymentAccount(
+    existingId: Long?,
+    holderName: String,
+    bankName: String,
+    accountOrCardNumber: String,
+    phoneNumber: String,
+    currencyCode: String,
+    qrImagePath: String?,
+    qrBytes: ByteArray? = null,
+    qrBase64: String? = null,
+    supportsTransfer: Boolean,
+    supportsTransfermovil: Boolean,
+    keepExistingQrWhenNull: Boolean,
+    callerUsername: String? = null,
+  ): Result<Unit> = runCatching {
+    val cfg = serverPreferences.getConfig()
+    val removeQr = qrImagePath == null && !keepExistingQrWhenNull
+    val apiRes = apiClient.upsertPaymentAccount(
+      baseUrl = cfg.serverBaseUrl,
+      token = cfg.authToken,
+      existingId = existingId,
+      holderName = holderName,
+      bankName = bankName,
+      accountOrCardNumber = accountOrCardNumber,
+      phoneNumber = phoneNumber,
+      currencyCode = currencyCode,
+      supportsTransfer = supportsTransfer,
+      supportsTransfermovil = supportsTransfermovil,
+      qrBase64 = qrBase64,
+      removeQr = removeQr,
+    )
+    if (apiRes.isSuccess) {
+      val savedDto = apiRes.getOrThrow()
+      if (savedDto.id > 0L && qrBytes != null && qrBytes.isNotEmpty()) {
+        apiClient.uploadPaymentAccountQr(cfg.serverBaseUrl, cfg.authToken, savedDto.id, qrBytes, qrBase64)
+      }
+      val freshList = apiClient.getPaymentAccounts(cfg.serverBaseUrl, cfg.authToken).getOrNull()
+      if (freshList != null) {
+        repository.replaceSyncedPaymentAccounts(freshList, cfg.serverBaseUrl)
+      } else {
+        repository.savePaymentAccount(
+          existingId = existingId ?: savedDto.id.takeIf { it > 0L },
+          holderName = holderName,
+          bankName = bankName,
+          accountOrCardNumber = accountOrCardNumber,
+          phoneNumber = phoneNumber,
+          currencyCode = currencyCode,
+          qrImagePath = ServerJsonParser.resolveMediaUrl(cfg.serverBaseUrl, savedDto.qrUrl) ?: qrImagePath,
+          supportsTransfer = supportsTransfer,
+          supportsTransfermovil = supportsTransfermovil,
+          keepExistingQrWhenNull = keepExistingQrWhenNull,
+          callerUsername = callerUsername,
+        ).getOrThrow()
+      }
+    } else {
+      val err = apiRes.exceptionOrNull()
+      if (err is ApiHttpException && (err.statusCode == 404 || err.statusCode == 405)) {
+        val localSaved = repository.savePaymentAccount(
+          existingId = existingId,
+          holderName = holderName,
+          bankName = bankName,
+          accountOrCardNumber = accountOrCardNumber,
+          phoneNumber = phoneNumber,
+          currencyCode = currencyCode,
+          qrImagePath = qrImagePath,
+          supportsTransfer = supportsTransfer,
+          supportsTransfermovil = supportsTransfermovil,
+          keepExistingQrWhenNull = keepExistingQrWhenNull,
+          callerUsername = callerUsername,
+        ).getOrThrow()
+        mirrorPaymentAccountsToBusiness(cfg)
+        localSaved
+      } else {
+        throw (err ?: IllegalStateException("No se pudo guardar la cuenta en el servidor"))
+      }
+    }
+    Unit
+  }
+
+  suspend fun deletePaymentAccount(accountId: Long, callerUsername: String? = null): Result<Unit> = runCatching {
+    val cfg = serverPreferences.getConfig()
+    val apiRes = apiClient.deletePaymentAccount(cfg.serverBaseUrl, cfg.authToken, accountId)
+    if (apiRes.isSuccess) {
+      val freshList = apiClient.getPaymentAccounts(cfg.serverBaseUrl, cfg.authToken).getOrNull()
+      if (freshList != null) {
+        repository.replaceSyncedPaymentAccounts(freshList, cfg.serverBaseUrl)
+      } else {
+        repository.deletePaymentAccount(accountId, callerUsername).getOrThrow()
+      }
+    } else {
+      val err = apiRes.exceptionOrNull()
+      if (err is ApiHttpException && (err.statusCode == 404 || err.statusCode == 405)) {
+        repository.deletePaymentAccount(accountId, callerUsername).getOrThrow()
+        mirrorPaymentAccountsToBusiness(cfg)
+      } else {
+        throw (err ?: IllegalStateException("No se pudo eliminar la cuenta en el servidor"))
+      }
+    }
+  }
+
+  private suspend fun syncPaymentAccountsFromServer(
+    cfg: ServerSessionConfig,
+    delta: ServerSyncPullResponse?,
+    remoteBiz: ServerBusinessConfigDto?,
+  ) {
+    val directRes = apiClient.getPaymentAccounts(cfg.serverBaseUrl, cfg.authToken)
+    val remoteList = when {
+      directRes.isSuccess -> directRes.getOrNull()
+      delta != null && delta.paymentAccounts.isNotEmpty() -> delta.paymentAccounts
+      remoteBiz != null && remoteBiz.paymentAccounts.isNotEmpty() -> remoteBiz.paymentAccounts
+      else -> null
+    }
+    if (remoteList != null) {
+      repository.replaceSyncedPaymentAccounts(remoteList, cfg.serverBaseUrl)
+    }
+  }
+
+  private suspend fun mirrorPaymentAccountsToBusiness(cfg: ServerSessionConfig) {
+    val biz = apiClient.getBusinessConfig(cfg.serverBaseUrl, cfg.authToken).getOrNull() ?: return
+    val currentAccounts = repository.paymentAccountsFlow.first()
+    val dtos = currentAccounts.map { acc ->
+      val qrB64 = acc.qrImagePath?.takeIf { !it.startsWith("http") && !it.startsWith("data:") }?.let { path ->
+        runCatching {
+          val file = java.io.File(path)
+          if (file.exists() && file.isFile) android.util.Base64.encodeToString(file.readBytes(), android.util.Base64.NO_WRAP) else null
+        }.getOrNull()
+      }
+      ServerPaymentAccountDto(
+        id = acc.id,
+        holderName = acc.holderName,
+        bankName = acc.bankName,
+        accountOrCardNumber = acc.accountOrCardNumber,
+        lastFourDigits = acc.lastFourDigits,
+        phoneNumber = acc.phoneNumber,
+        currencyCode = acc.currencyCode,
+        qrUrl = acc.qrImagePath?.takeIf { it.startsWith("http") || it.startsWith("/") && !it.startsWith("/data/") },
+        qrBase64 = qrB64,
+        supportsTransfer = acc.supportsTransfer,
+        supportsTransfermovil = acc.supportsTransfermovil,
+        isActive = acc.isActive,
+        createdAt = acc.createdAt,
+      )
+    }
+    apiClient.updateBusinessConfig(
+      baseUrl = cfg.serverBaseUrl,
+      token = cfg.authToken,
+      businessName = biz.businessName,
+      ownerName = biz.ownerName,
+      currencyCode = biz.currencyCode,
+      currencySymbol = biz.currencySymbol,
+      dateFormatPattern = biz.dateFormatPattern,
+      reportHeaderInfo = biz.reportHeaderInfo,
+      reportFooterNote = biz.reportFooterNote,
+      paymentAccounts = dtos,
+    )
   }
 
   suspend fun postWarehouseReceipt(
@@ -1294,6 +1514,13 @@ class NexoSyncManager(
       }
     }
     res
+  }
+
+  suspend fun reopenStoreShift(shiftId: Long, notes: String = ""): Result<ServerStoreShiftDto?> = runCatching {
+    val cfg = serverPreferences.getConfig()
+    val reopened = apiClient.reopenStoreShift(cfg.serverBaseUrl, cfg.authToken, shiftId, notes).getOrThrow()
+    pullAll()
+    reopened
   }
 
   suspend fun loadGlobalCycleSummary(cycleId: Long): Result<ServerGlobalCycleSummaryDto> = runCatching {

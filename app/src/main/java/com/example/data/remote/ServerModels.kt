@@ -56,6 +56,22 @@ data class ServerLoginResponse(
   val user: ServerUserDto,
 )
 
+data class ServerPaymentAccountDto(
+  val id: Long,
+  val holderName: String,
+  val bankName: String,
+  val accountOrCardNumber: String,
+  val lastFourDigits: String = "",
+  val phoneNumber: String = "",
+  val currencyCode: String = "CUP",
+  val qrUrl: String? = null,
+  val qrBase64: String? = null,
+  val supportsTransfer: Boolean = true,
+  val supportsTransfermovil: Boolean = true,
+  val isActive: Boolean = true,
+  val createdAt: Long = System.currentTimeMillis(),
+)
+
 data class ServerBusinessConfigDto(
   val businessName: String,
   val ownerName: String,
@@ -64,6 +80,7 @@ data class ServerBusinessConfigDto(
   val dateFormatPattern: String = "dd/MM/yyyy",
   val reportHeaderInfo: String = "",
   val reportFooterNote: String = "Gracias por su preferencia",
+  val paymentAccounts: List<ServerPaymentAccountDto> = emptyList(),
 )
 
 data class ServerRoleDto(
@@ -110,6 +127,7 @@ data class ServerProductDto(
   val minStock: Double,
   val isActive: Boolean,
   val updatedAt: Long,
+  val imageUrl: String? = null,
 )
 
 data class ServerWarehouseItemDto(
@@ -401,6 +419,7 @@ data class ServerSyncPullResponse(
   val storeInventory: List<ServerStoreInventoryItemDto> = emptyList(),
   val currentCycle: ServerGlobalCycleDto? = null,
   val currentShift: ServerStoreShiftDto? = null,
+  val paymentAccounts: List<ServerPaymentAccountDto> = emptyList(),
 )
 
 data class ServerOverviewDto(
@@ -594,6 +613,87 @@ object ServerJsonParser {
 
   fun parseMe(json: String): ServerUserDto = parseUserObject(JSONObject(json))
 
+  private fun cleanOptionalString(obj: JSONObject, vararg keys: String): String? {
+    for (k in keys) {
+      val v = obj.optString(k, "").trim()
+      if (v.isNotEmpty() && !v.equals("null", ignoreCase = true)) return v
+    }
+    return null
+  }
+
+  fun resolveMediaUrl(baseUrl: String, pathOrUrl: String?): String? {
+    val raw = pathOrUrl?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) } ?: return null
+    if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
+      return raw
+    }
+    val cleanBase = baseUrl.trim().trimEnd('/')
+    if (raw.startsWith("/data/", ignoreCase = true) || raw.startsWith("/storage/", ignoreCase = true)) {
+      return raw
+    }
+    if (raw.startsWith("/")) {
+      return if (cleanBase.isNotEmpty()) "$cleanBase$raw" else raw
+    }
+    return if (cleanBase.isNotEmpty()) "$cleanBase/media/$raw" else "/media/$raw"
+  }
+
+  fun parsePaymentAccountObject(obj: JSONObject): ServerPaymentAccountDto {
+    val accountNum = cleanOptionalString(
+      obj,
+      "accountOrCardNumber",
+      "account_or_card_number",
+      "card_number",
+      "account_number",
+    ).orEmpty()
+    val digits = accountNum.filter { it.isDigit() }
+    val fallbackLast4 = if (digits.length >= 4) digits.takeLast(4) else accountNum.takeLast(4)
+    val rawQr = cleanOptionalString(
+      obj,
+      "qrUrl",
+      "qr_url",
+      "qrImageUrl",
+      "qr_image_url",
+      "qrImagePath",
+      "qr_image_path",
+      "qrImageName",
+      "qr_image_name",
+    )
+    return ServerPaymentAccountDto(
+      id = obj.optLong("id", 0L),
+      holderName = cleanOptionalString(obj, "holderName", "holder_name").orEmpty(),
+      bankName = cleanOptionalString(obj, "bankName", "bank_name").orEmpty(),
+      accountOrCardNumber = accountNum,
+      lastFourDigits = cleanOptionalString(obj, "lastFourDigits", "last_four_digits") ?: fallbackLast4,
+      phoneNumber = cleanOptionalString(obj, "phoneNumber", "phone_number").orEmpty(),
+      currencyCode = (cleanOptionalString(obj, "currencyCode", "currency_code") ?: "CUP").uppercase(),
+      qrUrl = rawQr,
+      qrBase64 = cleanOptionalString(obj, "qrBase64", "qr_base64"),
+      supportsTransfer = jsonBool(obj, "supportsTransfer", jsonBool(obj, "supports_transfer", true)),
+      supportsTransfermovil = jsonBool(obj, "supportsTransfermovil", jsonBool(obj, "supports_transfermovil", true)),
+      isActive = jsonBool(obj, "isActive", jsonBool(obj, "is_active", true)),
+      createdAt = obj.optLong("createdAt", obj.optLong("created_at", System.currentTimeMillis())),
+    )
+  }
+
+  fun parsePaymentAccounts(json: String): List<ServerPaymentAccountDto> {
+    val trimmed = json.trim()
+    if (trimmed.isEmpty() || trimmed == "null") return emptyList()
+    val arr = if (trimmed.startsWith("[")) {
+      JSONArray(trimmed)
+    } else {
+      val obj = JSONObject(trimmed)
+      obj.optJSONArray("payment_accounts")
+        ?: obj.optJSONArray("paymentAccounts")
+        ?: obj.optJSONArray("accounts")
+        ?: obj.optJSONArray("items")
+        ?: JSONArray()
+    }
+    return buildList {
+      for (i in 0 until arr.length()) {
+        arr.optJSONObject(i)?.let { add(parsePaymentAccountObject(it)) }
+      }
+    }
+  }
+
   fun parseBusinessConfig(json: String): ServerBusinessConfigDto {
     val obj = JSONObject(json)
     val bizName = obj.optString("business_name").ifBlank { obj.optString("businessName") }
@@ -603,6 +703,8 @@ object ServerJsonParser {
     val dateFmt = obj.optString("date_format_pattern").ifBlank { obj.optString("dateFormatPattern", "dd/MM/yyyy") }.ifBlank { "dd/MM/yyyy" }
     val header = obj.optString("report_header_info").ifBlank { obj.optString("reportHeaderInfo") }
     val footer = obj.optString("report_footer_note").ifBlank { obj.optString("reportFooterNote", "Gracias por su preferencia") }
+    val accountsArr = obj.optJSONArray("payment_accounts") ?: obj.optJSONArray("paymentAccounts")
+    val accounts = if (accountsArr != null) parsePaymentAccounts(accountsArr.toString()) else emptyList()
     return ServerBusinessConfigDto(
       businessName = bizName,
       ownerName = owner,
@@ -611,6 +713,7 @@ object ServerJsonParser {
       dateFormatPattern = dateFmt,
       reportHeaderInfo = header,
       reportFooterNote = footer,
+      paymentAccounts = accounts,
     )
   }
 
@@ -712,6 +815,15 @@ object ServerJsonParser {
 
   fun parseProductObject(obj: JSONObject): ServerProductDto {
     val hasStock = obj.has("stock") && !obj.isNull("stock")
+    val rawImgUrl = cleanOptionalString(
+      obj,
+      "imageUrl",
+      "image_url",
+      "imagePath",
+      "image_path",
+    ) ?: cleanOptionalString(obj, "imageName", "image_name")?.let { imgName ->
+      if (imgName.startsWith("/") || imgName.startsWith("http", ignoreCase = true)) imgName else "/media/$imgName"
+    }
     return ServerProductDto(
       id = obj.getLong("id"),
       code = obj.getString("code"),
@@ -724,6 +836,7 @@ object ServerJsonParser {
       minStock = obj.optDouble("minStock", obj.optDouble("min_stock", 0.0)),
       isActive = jsonBool(obj, "isActive", jsonBool(obj, "is_active", true)),
       updatedAt = obj.optLong("updatedAt", obj.optLong("updated_at", System.currentTimeMillis())),
+      imageUrl = rawImgUrl,
     )
   }
 
@@ -1233,6 +1346,8 @@ object ServerJsonParser {
     val currentCycle = cycleObj?.let { parseGlobalCycle(it.toString()) }
     val shiftObj = obj.optJSONObject("shiftStatus") ?: obj.optJSONObject("current_shift")
     val currentShift = shiftObj?.let { parseStoreShiftObject(it) }?.takeIf { it.id > 0L }
+    val paymentAccArr = obj.optJSONArray("payment_accounts") ?: obj.optJSONArray("paymentAccounts")
+    val paymentAccounts = if (paymentAccArr != null) parsePaymentAccounts(paymentAccArr.toString()) else emptyList()
 
     return ServerSyncPullResponse(
       serverTime = obj.optLong("server_time", System.currentTimeMillis()),
@@ -1244,6 +1359,7 @@ object ServerJsonParser {
       storeInventory = storeInv,
       currentCycle = currentCycle,
       currentShift = currentShift,
+      paymentAccounts = paymentAccounts,
     )
   }
 

@@ -165,6 +165,7 @@ fun ShiftCloseScreen(
     onDone: () -> Unit,
   ) -> Unit,
   onReopenShift: (shiftId: Long, onDone: () -> Unit) -> Unit = { _, _ -> },
+  onReopenServerShift: (shiftId: Long, notes: String, onDone: () -> Unit) -> Unit = { _, _, cb -> cb() },
   onPrintTicket: (Long) -> Unit,
   onSharePdf: (Long) -> Unit,
   onCloseCurrentStoreShift: (shiftId: Long, notes: String, onDone: () -> Unit) -> Unit = { _, _, cb -> cb() },
@@ -211,6 +212,7 @@ fun ShiftCloseScreen(
       onCloseCurrentStoreShift = onCloseCurrentStoreShift,
       onLoadShiftAuditPreview = onLoadShiftAuditPreview,
       onFinalizeShiftCount = onFinalizeShiftCount,
+      onReopenServerShift = onReopenServerShift,
       onPostShrinkage = onPostShrinkage,
       onRecordExpense = onRecordServerShiftExpense,
       onPrintServerShiftTicket = onPrintServerShiftTicket,
@@ -436,17 +438,29 @@ fun ShiftCloseScreen(
                   style = MaterialTheme.typography.bodySmall,
                 )
                 val pastDiff = past.differenceCents ?: 0L
-                val pastCompensated = remember(past.summaryJson) {
-                  runCatching { JSONObject(past.summaryJson).optBoolean("isCompensated", false) }.getOrDefault(false)
+                val pastJson = remember(past.summaryJson) {
+                  runCatching { JSONObject(past.summaryJson) }.getOrNull()
                 }
+                val pastTransferDiff = pastJson?.optLong("transferDifferenceCents", 0L) ?: 0L
+                val pastStockDiff = pastJson?.optLong("stockDifferenceCents", 0L) ?: 0L
+                val pastMissing = pastJson?.optDouble("missingUnits", 0.0) ?: 0.0
+                val pastExcess = pastJson?.optDouble("excessUnits", 0.0) ?: 0.0
+                val hasPastDiscrepancy = pastDiff != 0L || pastTransferDiff != 0L || pastStockDiff != 0L ||
+                  pastMissing > 0.0001 || pastExcess > 0.0001
                 Text(
-                  text = if (pastCompensated) {
-                    "Cuadre compensado (dinero cubre mercancía)"
+                  text = if (hasPastDiscrepancy) {
+                    buildString {
+                      append("Descuadre • Ef.: ")
+                      append(Formatters.formatMoney(pastDiff, sym, includeSign = true))
+                      if (pastMissing > 0.0001 || pastExcess > 0.0001) {
+                        append(" • Merc.: -${Formatters.formatQuantity(pastMissing)} / +${Formatters.formatQuantity(pastExcess)} u.")
+                      }
+                    }
                   } else {
-                    "Diferencia efectivo: ${Formatters.formatMoney(pastDiff, sym, includeSign = true)}"
+                    "Turno cuadrado"
                   },
                   style = MaterialTheme.typography.labelMedium,
-                  color = if (!pastCompensated && pastDiff < 0L) nexo.loss else nexo.profit,
+                  color = if (hasPastDiscrepancy) nexo.loss else nexo.profit,
                   fontWeight = FontWeight.Bold,
                 )
                 FlowRow(
@@ -604,13 +618,14 @@ fun ShiftCloseScreen(
   val cashDiff = counted - expectedCash
   val transferDiff = transferCents - expectedTransfers
   val valuationMethod = state.config?.inventoryValuationMethod ?: "SALE_PRICE"
-  val cuadreEval = remember(cashDiff, transferDiff, stockValueCents, valuationMethod, excessUnits) {
+  val cuadreEval = remember(cashDiff, transferDiff, stockValueCents, valuationMethod, excessUnits, missingUnits) {
     evaluateShiftCuadre(
       cashDiffCents = cashDiff,
       transferDiffCents = transferDiff,
       stockValueCents = stockValueCents,
       valuationMethod = valuationMethod,
       excessUnits = excessUnits,
+      missingUnits = missingUnits,
     )
   }
 
@@ -714,20 +729,26 @@ fun ShiftCloseScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
           ) {
+            val hasUnitDiscrepancy = missingUnits > 0.0001 || excessUnits > 0.0001
             Text(
               text = when {
-                cuadreEval.isCompensated -> "Cuadre: Compensado (posible venta sin registrar)"
-                cashDiff == 0L -> "Dif. efectivo: Cuadrado"
-                else -> "Dif. efectivo: ${Formatters.formatMoney(cashDiff, sym, includeSign = true)}"
+                cuadreEval.isBalanced -> "Cuadre: Exacto"
+                cashDiff != 0L -> "Descuadre ef.: ${Formatters.formatMoney(cashDiff, sym, includeSign = true)}"
+                transferDiff != 0L -> "Descuadre transf.: ${Formatters.formatMoney(transferDiff, sym, includeSign = true)}"
+                else -> "Descuadre de mercancía"
               },
               style = MaterialTheme.typography.labelMedium,
-              color = if (!cuadreEval.isCompensated && cashDiff < 0L) nexo.loss else nexo.profit,
+              color = when {
+                cuadreEval.isBalanced -> nexo.profit
+                cashDiff < 0L || transferDiff < 0L || missingUnits > 0.0001 -> nexo.loss
+                else -> nexo.warning
+              },
               fontWeight = FontWeight.SemiBold,
             )
             Text(
-              text = if (stockDiffs.isEmpty()) "Conteo: sin cambios" else "${stockDiffs.size} dif. stock",
+              text = if (stockDiffs.isEmpty()) "Conteo: sin dif." else "${stockDiffs.size} dif. stock",
               style = MaterialTheme.typography.labelMedium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              color = if (hasUnitDiscrepancy) nexo.loss else MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
           Button(
@@ -777,13 +798,11 @@ fun ShiftCloseScreen(
               Text("Salidas caja: ${Formatters.formatMoney(manualOut, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall)
             }
             Text("Efectivo esperado en caja: ${Formatters.formatMoney(expectedCash, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-            if (!cuadreEval.isCompensated) {
-              Text(
-                text = "DIFERENCIA EFECTIVO: ${if (cashDiff == 0L) "Cuadrado" else if (cashDiff > 0L) "Sobrante ${Formatters.formatMoney(cashDiff, sym)}" else "Faltante ${Formatters.formatMoney(cashDiff, sym)}"}",
-                color = if (cashDiff < 0L) Color(0xFFFCA5A5) else nexo.profitContainer,
-                fontWeight = FontWeight.Bold,
-              )
-            }
+            Text(
+              text = "DIFERENCIA EFECTIVO: ${if (cashDiff == 0L) "Cuadrado" else if (cashDiff > 0L) "Sobrante ${Formatters.formatMoney(cashDiff, sym)}" else "Faltante ${Formatters.formatMoney(cashDiff, sym)}"}",
+              color = if (cashDiff < 0L) Color(0xFFFCA5A5) else if (cashDiff > 0L) Color(0xFFFDE68A) else nexo.profitContainer,
+              fontWeight = FontWeight.Bold,
+            )
             HorizontalDivider(color = Color.White.copy(alpha = 0.18f), modifier = Modifier.padding(vertical = 4.dp))
             Text("Ventas Transferencia / Transfermóvil: ${Formatters.formatMoney(salesTransfer, sym)}", color = Color(0xFFBFDBFE), style = MaterialTheme.typography.bodySmall)
             if (returnsTransfer > 0L) {
@@ -792,7 +811,7 @@ fun ShiftCloseScreen(
             if (salesCard > 0L) {
               Text("Ventas Tarjeta: ${Formatters.formatMoney(salesCard, sym)}", color = Color(0xFFBFDBFE), style = MaterialTheme.typography.bodySmall)
             }
-            if (!cuadreEval.isCompensated && (expectedTransfers > 0L || transferCents > 0L)) {
+            if (expectedTransfers > 0L || transferCents > 0L || transferDiff != 0L) {
               Text(
                 text = "DIF. TRANSFERENCIAS: ${if (transferDiff == 0L) "Cuadrado" else Formatters.formatMoney(transferDiff, sym, includeSign = true)}",
                 color = if (transferDiff < 0L) Color(0xFFFCA5A5) else Color(0xFFBFDBFE),
@@ -809,45 +828,32 @@ fun ShiftCloseScreen(
                 fontWeight = FontWeight.SemiBold,
               )
             }
-            if (cuadreEval.isCompensated) {
+            Text(
+              text = when {
+                missingUnits > 0.0001 || excessUnits > 0.0001 ->
+                  "MERCANCÍA ($valuationLabel): faltan ${Formatters.formatQuantity(missingUnits)} u. • sobran ${Formatters.formatQuantity(excessUnits)} u. • impacto ${Formatters.formatMoney(stockValueCents, sym, includeSign = true)}"
+                shiftWriteOffUnits > 0.0 ->
+                  "MERCANCÍA ($valuationLabel): Cuadrada (${Formatters.formatQuantity(shiftWriteOffUnits)} mermas registradas)"
+                else -> "MERCANCÍA: Cuadrada"
+              },
+              color = if (missingUnits > 0.0001 || excessUnits > 0.0001) Color(0xFFFCA5A5) else nexo.profitContainer,
+              fontWeight = FontWeight.Bold,
+              style = MaterialTheme.typography.labelMedium,
+            )
+            if (!cuadreEval.isBalanced) {
               Text(
-                text = "RESULTADO: CUADRE COMPENSADO ($valuationLabel)",
-                color = nexo.profitContainer,
-                fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.labelMedium,
-              )
-              Text(
-                text = cuadreEval.reason.ifBlank { "El dinero adicional cubre la mercancía faltante." },
-                color = Color.White,
-                style = MaterialTheme.typography.bodySmall,
-              )
-              Text(
-                text = "Balance neto: ${Formatters.formatMoney(cuadreEval.netBalanceCents, sym)}",
-                color = nexo.profitContainer,
+                text = "ESTADO: DESCUADRE • Balance neto ($valuationLabel): ${Formatters.formatMoney(cuadreEval.netBalanceCents, sym, includeSign = true)}",
+                color = if (cuadreEval.netBalanceCents < 0L) Color(0xFFFCA5A5) else Color(0xFFFDE68A),
                 fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.labelSmall,
               )
             } else {
               Text(
-                text = when {
-                  missingUnits > 0.0 || excessUnits > 0.0 ->
-                    "MERCANCÍA ($valuationLabel): faltan ${Formatters.formatQuantity(missingUnits)} • sobran ${Formatters.formatQuantity(excessUnits)} • impacto ${Formatters.formatMoney(stockValueCents, sym, includeSign = true)}"
-                  shiftWriteOffUnits > 0.0 ->
-                    "MERCANCÍA ($valuationLabel): ${Formatters.formatQuantity(shiftWriteOffUnits)} bajas/consumos (-${Formatters.formatMoney(shiftWriteOffValuedCents, sym)})"
-                  else -> "MERCANCÍA: Cuadrada"
-                },
-                color = if (missingUnits > 0.0 || shiftWriteOffUnits > 0.0) Color(0xFFFCA5A5) else nexo.profitContainer,
+                text = "ESTADO: CUADRE EXACTO (salida = efectivo + gastos + mermas)",
+                color = nexo.profitContainer,
                 fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
               )
-              if (cashDiff != 0L || transferDiff != 0L || stockValueCents != 0L) {
-                Text(
-                  text = "BALANCE NETO ($valuationLabel): ${Formatters.formatMoney(cuadreEval.netBalanceCents, sym, includeSign = true)}",
-                  color = if (cuadreEval.netBalanceCents < 0L) Color(0xFFFCA5A5) else nexo.profitContainer,
-                  fontWeight = FontWeight.Bold,
-                  style = MaterialTheme.typography.labelSmall,
-                )
-              }
             }
           }
         }
@@ -1109,79 +1115,40 @@ fun ShiftCloseScreen(
   }
 
   if (showDiscrepancyConfirm) {
-    if (cuadreEval.status == ShiftCuadreStatus.COMPENSATED) {
-      AlertDialog(
-        onDismissRequest = { showDiscrepancyConfirm = false },
-        title = { Text("Cuadre compensado") },
-        text = {
-          Text(
-            "El dinero sobrante (${Formatters.formatMoney(cuadreEval.moneyDiffCents, sym, includeSign = true)}) " +
-              "cubre la mercancía faltante valorada a precio de venta " +
-              "(${Formatters.formatMoney(cuadreEval.stockValueCents, sym, includeSign = true)}), " +
-              "posiblemente por una venta sin registrar.\n\n" +
-              "El turno queda cuadrado${if (applyInventoryAdjustments) " y se ajustará el inventario al conteo físico" else ""}."
-          )
-        },
-        confirmButton = {
-          Button(
-            onClick = {
-              showDiscrepancyConfirm = false
-              submitCloseShift()
-            },
-            enabled = !isBusy,
-            modifier = Modifier.testTag("shift_discrepancy_confirm_button"),
-          ) { Text("Confirmar cierre") }
-        },
-        dismissButton = {
-          TextButton(
-            onClick = {
-              showDiscrepancyConfirm = false
-              if (stockDiffs.isNotEmpty()) {
-                showOnlyDiscrepancies = true
-                showAllProducts = true
-              }
-              scope.launch { listState.animateScrollToItem(inventoryControlsIndex) }
-            },
-            modifier = Modifier.testTag("shift_discrepancy_review_button"),
-          ) { Text("Revisar productos") }
-        },
-      )
-    } else {
-      AlertDialog(
-        onDismissRequest = { showDiscrepancyConfirm = false },
-        title = { Text("¿Estás seguro que deseas cerrar?") },
-        text = {
-          Text(
-            "Hay un faltante o un sobrante en el cuadre:\n\n" +
-              discrepancyLines.joinToString("\n") +
-              "\n\n¿Deseas confirmar el cierre de turno de todas formas?"
-          )
-        },
-        confirmButton = {
-          Button(
-            onClick = {
-              showDiscrepancyConfirm = false
-              submitCloseShift()
-            },
-            enabled = !isBusy,
-            modifier = Modifier.testTag("shift_discrepancy_confirm_button"),
-          ) { Text("Sí, cerrar turno") }
-        },
-        dismissButton = {
-          TextButton(
-            onClick = {
-              showDiscrepancyConfirm = false
-              if (stockDiffs.isNotEmpty()) {
-                showOnlyDiscrepancies = true
-                showAllProducts = true
-              }
-              scope.launch { listState.animateScrollToItem(inventoryControlsIndex) }
-            },
-            modifier = Modifier.testTag("shift_discrepancy_review_button"),
-          ) { Text("Revisar productos") }
-        },
-      )
-    }
+    AlertDialog(
+      onDismissRequest = { showDiscrepancyConfirm = false },
+      title = { Text("¿Estás seguro que deseas cerrar?") },
+      text = {
+        Text(
+          "Hay un faltante o un sobrante en el cuadre:\n\n" +
+            discrepancyLines.joinToString("\n") +
+            "\n\n¿Deseas confirmar el cierre de turno de todas formas?"
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            showDiscrepancyConfirm = false
+            submitCloseShift()
+          },
+          enabled = !isBusy,
+          modifier = Modifier.testTag("shift_discrepancy_confirm_button"),
+        ) { Text("Sí, cerrar turno") }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = {
+            showDiscrepancyConfirm = false
+            if (stockDiffs.isNotEmpty()) {
+              showOnlyDiscrepancies = true
+              showAllProducts = true
+            }
+            scope.launch { listState.animateScrollToItem(inventoryControlsIndex) }
+          },
+          modifier = Modifier.testTag("shift_discrepancy_review_button"),
+        ) { Text("Revisar productos") }
+      },
+    )
   }
 
   if (showCameraScanner) {
@@ -1531,6 +1498,7 @@ private fun ServerShiftClosingScreen(
     notes: String,
     onDone: (ServerFinalizeCountResponse) -> Unit,
   ) -> Unit,
+  onReopenServerShift: (shiftId: Long, notes: String, onDone: () -> Unit) -> Unit,
   onPostShrinkage: (storeId: Long?, productId: Long, quantity: Double, reason: String, onDone: () -> Unit) -> Unit,
   onRecordExpense: (
     category: ExpenseCategory,
@@ -1574,6 +1542,8 @@ private fun ServerShiftClosingScreen(
     mutableStateOf<Triple<ServerShiftAuditPreviewDto, Pair<Long, Long>, Map<Long, Double>>?>(null)
   }
   var showFinalConfirm by remember { mutableStateOf(false) }
+  var pendingReopenShift by remember { mutableStateOf<ServerStoreShiftDto?>(null) }
+  var reopenNotes by remember { mutableStateOf("") }
 
   LaunchedEffect(state.canAuditClosing) {
     if (state.canAuditClosing) {
@@ -1704,13 +1674,21 @@ private fun ServerShiftClosingScreen(
       QuadSummary(diffCount, missingUnits, excessUnits, stockValueCents, diffIds)
     }
 
-    val cuadreEval = remember(cashDiff, transferDiff, invSummary.stockValueCents, valuationMethod, invSummary.excessUnits) {
+    val cuadreEval = remember(
+      cashDiff,
+      transferDiff,
+      invSummary.stockValueCents,
+      valuationMethod,
+      invSummary.excessUnits,
+      invSummary.missingUnits,
+    ) {
       evaluateShiftCuadre(
         cashDiffCents = cashDiff,
         transferDiffCents = transferDiff,
         stockValueCents = invSummary.stockValueCents,
         valuationMethod = valuationMethod,
         excessUnits = invSummary.excessUnits,
+        missingUnits = invSummary.missingUnits,
       )
     }
 
@@ -1794,10 +1772,10 @@ private fun ServerShiftClosingScreen(
               verticalAlignment = Alignment.CenterVertically,
             ) {
               Text(
-                text = when (cuadreEval.status) {
-                  ShiftCuadreStatus.EXACT -> "Cuadre neto: Exacto"
-                  ShiftCuadreStatus.COMPENSATED -> "Cuadre: Compensado"
-                  ShiftCuadreStatus.DISCREPANCY -> "Neto: ${Formatters.formatMoney(cuadreEval.netBalanceCents, sym, includeSign = true)}"
+                text = if (cuadreEval.isBalanced) {
+                  "Cuadre neto: Exacto"
+                } else {
+                  "Descuadre neto: ${Formatters.formatMoney(cuadreEval.netBalanceCents, sym, includeSign = true)}"
                 },
                 style = MaterialTheme.typography.labelMedium,
                 color = if (cuadreEval.isBalanced) nexo.profit else if (cuadreEval.netBalanceCents < 0L) nexo.loss else nexo.warning,
@@ -2210,10 +2188,7 @@ private fun ServerShiftClosingScreen(
       AlertDialog(
         onDismissRequest = { showFinalConfirm = false },
         title = {
-          Text(
-            if (cuadreEval.isCompensated) "Confirmar cuadre compensado"
-            else "Confirmar cierre con diferencias"
-          )
+          Text("Confirmar cierre con diferencias")
         },
         text = {
           Text(
@@ -2359,6 +2334,16 @@ private fun ServerShiftClosingScreen(
                   ) {
                     Text("Contar efectivo e inventario")
                   }
+                  OutlinedButton(
+                    onClick = {
+                      reopenNotes = ""
+                      pendingReopenShift = sh
+                    },
+                    enabled = !isBusy,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("audit_reopen_shift_${sh.id}"),
+                  ) {
+                    Text("Reabrir turno")
+                  }
                 } else if (sh.status == "COUNTED") {
                   OutlinedButton(
                     onClick = {
@@ -2373,6 +2358,16 @@ private fun ServerShiftClosingScreen(
                     Spacer(Modifier.width(8.dp))
                     Text("Imprimir ticket de cierre")
                   }
+                  OutlinedButton(
+                    onClick = {
+                      reopenNotes = ""
+                      pendingReopenShift = sh
+                    },
+                    enabled = !isBusy,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("audit_reopen_shift_${sh.id}"),
+                  ) {
+                    Text("Reabrir turno")
+                  }
                 } else if (sh.status == "OPEN" || sh.status == "CLOSING_GRACE") {
                   Text(
                     text = "Esperando que la tienda cierre sus ventas pendientes.",
@@ -2384,6 +2379,48 @@ private fun ServerShiftClosingScreen(
             }
           }
         }
+      }
+      pendingReopenShift?.let { shiftToReopen ->
+        AlertDialog(
+          onDismissRequest = { pendingReopenShift = null },
+          title = { Text("Reabrir turno #${shiftToReopen.id}") },
+          text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Text(
+                text = "El turno de ${shiftToReopen.storeName.ifBlank { "Tienda #${shiftToReopen.storeId}" }} volverá a estado ABIERTO para continuar o corregir ventas, inventario y conteo.",
+                style = MaterialTheme.typography.bodySmall,
+              )
+              OutlinedTextField(
+                value = reopenNotes,
+                onValueChange = { reopenNotes = it },
+                label = { Text("Motivo de reapertura (opcional)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("audit_reopen_notes_input"),
+              )
+            }
+          },
+          confirmButton = {
+            Button(
+              onClick = {
+                val targetId = shiftToReopen.id
+                val reason = reopenNotes.trim()
+                pendingReopenShift = null
+                onReopenServerShift(targetId, reason) {
+                  reopenNotes = ""
+                }
+              },
+              enabled = !isBusy,
+              modifier = Modifier.testTag("audit_reopen_confirm_button"),
+            ) {
+              Text("Sí, reabrir")
+            }
+          },
+          dismissButton = {
+            TextButton(onClick = { pendingReopenShift = null }) {
+              Text("Cancelar")
+            }
+          },
+        )
       }
     } else {
       val currentShift = state.currentStoreShift

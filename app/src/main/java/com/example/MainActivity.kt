@@ -772,6 +772,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                       onBack = { navController.popBackStack() },
                       onCloseShift = viewModel::closeShift,
                       onReopenShift = viewModel::reopenLastShift,
+                      onReopenServerShift = viewModel::reopenServerShift,
                       onPrintTicket = viewModel::printShiftTicket,
                       onSharePdf = viewModel::shareShiftPdf,
                       onCloseCurrentStoreShift = viewModel::closeCurrentStoreShift,

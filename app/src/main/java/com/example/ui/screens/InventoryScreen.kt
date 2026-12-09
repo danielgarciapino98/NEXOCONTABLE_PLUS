@@ -518,67 +518,40 @@ fun InventoryScreen(
                 }
               }
 
-              Surface(
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                border = BorderStroke(1.dp, nexo.cardBorder),
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
               ) {
-                Column(
-                  modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                  verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                  Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                  ) {
-                    Row(
-                      verticalAlignment = Alignment.CenterVertically,
-                      horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
+                if (canWrite) {
+                  FilterChip(
+                    selected = false,
+                    onClick = { showCategoriesDialog = true },
+                    leadingIcon = {
                       Icon(
                         Icons.Outlined.Category,
                         contentDescription = null,
-                        tint = nexo.mediumBlue,
                         modifier = Modifier.size(16.dp),
                       )
-                      Text(
-                        text = "Categorías (${(categories.size - 1).coerceAtLeast(0)})",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                      )
-                    }
-                    if (canWrite) {
-                      TextButton(
-                        onClick = { showCategoriesDialog = true },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        modifier = Modifier.heightIn(min = 36.dp).testTag("inventory_manage_categories_button"),
-                      ) {
-                        Text("Gestionar", style = MaterialTheme.typography.labelMedium)
-                      }
-                    }
+                    },
+                    label = { Text("Categorías", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.testTag("inventory_manage_categories_button"),
+                  )
+                }
+                categories.forEach { cat ->
+                  val count = if (cat == "Todas") {
+                    state.products.size
+                  } else {
+                    categoryCounts[cat.lowercase()] ?: 0
                   }
-                  Row(
-                    modifier = Modifier
-                      .fillMaxWidth()
-                      .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                  ) {
-                    categories.forEach { cat ->
-                      val count = if (cat == "Todas") {
-                        state.products.size
-                      } else {
-                        categoryCounts[cat.lowercase()] ?: 0
-                      }
-                      FilterChip(
-                        selected = selectedCategory == cat,
-                        onClick = { selectedCategory = cat },
-                        label = { Text("$cat ($count)", maxLines = 1, softWrap = false) },
-                        modifier = Modifier.testTag("inventory_category_chip_$cat"),
-                      )
-                    }
-                  }
+                  FilterChip(
+                    selected = selectedCategory == cat,
+                    onClick = { selectedCategory = cat },
+                    label = { Text("$cat ($count)", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.testTag("inventory_category_chip_$cat"),
+                  )
                 }
               }
             }
@@ -722,6 +695,8 @@ fun InventoryScreen(
                       imagePath = product.imagePath,
                       contentDescription = "Foto de ${product.name}",
                       size = 52.dp,
+                      serverBaseUrl = state.serverBaseUrl,
+                      authToken = state.authToken,
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -1022,6 +997,8 @@ fun InventoryScreen(
       currencySymbol = sym,
       isBusy = isBusy,
       activeProductsCount = state.products.size,
+      serverBaseUrl = state.serverBaseUrl,
+      authToken = state.authToken,
       onCreateTempCameraUri = onCreateTempCameraUri,
       onSaveProductImageUri = onSaveProductImageUri,
       onSaveProductImageFile = onSaveProductImageFile,

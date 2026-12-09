@@ -81,6 +81,7 @@ import com.example.data.local.WorkShiftEntity
 import com.example.data.repository.SaleReturnLine
 import com.example.ui.components.AdminAuthDialog
 import com.example.ui.components.StatusPill
+import com.example.ui.components.rememberNexoImageRequest
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalNexoColors
 import kotlinx.coroutines.launch
@@ -95,6 +96,8 @@ fun CheckoutSaleDialog(
   currencySymbol: String,
   paymentAccounts: List<PaymentAccountEntity>,
   cashDenominations: List<CashDenominationEntity> = emptyList(),
+  serverBaseUrl: String = "",
+  authToken: String = "",
   isBusy: Boolean,
   requireAdminForDiscount: Boolean = false,
   onVerifyAdminPassword: suspend (String) -> Boolean = { false },
@@ -304,9 +307,12 @@ fun CheckoutSaleDialog(
 
           if (selectedMethod == PaymentMethod.TRANSFERMOVIL) {
             val acc = selectedAccount
-            val qrFile = remember(acc?.qrImagePath) {
-              acc?.qrImagePath?.let { File(it) }?.takeIf { it.exists() && it.isFile }
-            }
+            val qrRequest = rememberNexoImageRequest(
+              pathOrUrl = acc?.qrImagePath,
+              serverBaseUrl = serverBaseUrl,
+              authToken = authToken,
+              sizePx = 384,
+            )
             Card(
               shape = MaterialTheme.shapes.medium,
               colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
@@ -329,9 +335,9 @@ fun CheckoutSaleDialog(
                   fontWeight = FontWeight.Bold,
                   color = nexo.profit,
                 )
-                if (qrFile != null) {
+                if (qrRequest != null) {
                   AsyncImage(
-                    model = qrFile,
+                    model = qrRequest,
                     contentDescription = "Código QR estático original de Transfermóvil",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier

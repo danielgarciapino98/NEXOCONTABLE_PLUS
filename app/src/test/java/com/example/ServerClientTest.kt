@@ -168,14 +168,15 @@ class ServerClientTest {
   @Test
   fun `ServerUiLabels maps all role, permission, and status codes to Spanish and sync interval is 12s`() {
     assertEquals("Dueño", ServerUiLabels.roleSpanishName("OWNER"))
-    assertEquals("Administrador", ServerUiLabels.roleSpanishName("ADMIN"))
+    assertEquals("Dueño", ServerUiLabels.roleSpanishName("ADMIN"))
     assertEquals("Almacenero", ServerUiLabels.roleSpanishName("WAREHOUSE"))
     assertEquals("Vendedor", ServerUiLabels.roleSpanishName("SELLER"))
-    assertEquals("Cajero", ServerUiLabels.roleSpanishName("CASHIER"))
+    assertEquals("Vendedor", ServerUiLabels.roleSpanishName("CASHIER"))
+    assertEquals("Contador", ServerUiLabels.roleSpanishName("ACCOUNTANT"))
 
     assertEquals("Consultar catálogo de productos", ServerUiLabels.permissionSpanishTitle("catalog.read"))
     assertEquals("Registrar ventas", ServerUiLabels.permissionSpanishTitle("sales.create"))
-    assertEquals("Cerrar turno propio", ServerUiLabels.permissionSpanishTitle("shifts.close.self"))
+    assertEquals("Cerrar turno de tienda", ServerUiLabels.permissionSpanishTitle("shifts.close.self"))
 
     assertEquals("Aplicada", ServerUiLabels.assignmentStatusSpanish("POSTED"))
     assertEquals("Pendiente", ServerUiLabels.assignmentStatusSpanish("PENDING"))
@@ -408,6 +409,18 @@ class ServerClientTest {
       ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
       ex.responseBody.use { it.write(body.toByteArray()) }
     }
+    server.createContext("/stores") { ex ->
+      requireUnlocked(ex) ?: return@createContext
+      if (ex.requestMethod == "POST" && ex.requestURI.path.contains("/users/")) {
+        authorizedCalls.add(ex.requestURI.path)
+        ex.sendResponseHeaders(200, 11)
+        ex.responseBody.use { it.write("""{"ok":true}""".toByteArray()) }
+      } else {
+        val body = """[{"id":1,"name":"Tienda Principal","code":"T1","location":"","is_active":true}]"""
+        ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+        ex.responseBody.use { it.write(body.toByteArray()) }
+      }
+    }
     server.createContext("/cash/registers") { ex ->
       requireUnlocked(ex) ?: return@createContext
       if (ex.requestMethod == "POST" && ex.requestURI.path.contains("/users/")) {
@@ -476,10 +489,10 @@ class ServerClientTest {
         username = "ana",
         password = "AnaPassword123",
         roleCode = "SELLER",
+        assignedStoreIds = listOf(1L),
       ).getOrThrow()
       assertEquals("ana", worker?.username)
-      assertTrue(authorizedCalls.contains("/cash/registers/1/users/${newOwner.id}"))
-      assertTrue(authorizedCalls.contains("/cash/registers/1/users/${worker?.id}"))
+      assertTrue(authorizedCalls.contains("/stores/1/users/${worker?.id}"))
 
       manager.finishOnboarding().getOrThrow()
       manager.stopPeriodicSync()
@@ -581,6 +594,109 @@ class ServerClientTest {
       assertEquals("http://192.168.0.102:8765", ServerJsonParser.normalizeServerUrl(decoded.text))
     } finally {
       app.container.serverPreferences.disconnectServer()
+      server.stop(0)
+    }
+  }
+
+  @Test
+  fun `product images, payment accounts persist across wipe, and reopen store shift endpoint works`() = runBlocking {
+    assertEquals(
+      "http://192.168.1.10:8765/media/products/p5.jpg",
+      ServerJsonParser.resolveMediaUrl("http://192.168.1.10:8765", "/media/products/p5.jpg"),
+    )
+    assertEquals(
+      "http://192.168.1.10:8765/media/qr.png",
+      ServerJsonParser.resolveMediaUrl("http://192.168.1.10:8765/", "qr.png"),
+    )
+
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    val storedAccounts = mutableListOf<org.json.JSONObject>()
+    var reopenedShiftId: Long? = null
+
+    server.createContext("/products/5/image") { ex ->
+      val body = """{"image_url":"/media/products/5.jpg"}"""
+      ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(body.toByteArray()) }
+    }
+    server.createContext("/payment-accounts") { ex ->
+      if (ex.requestMethod == "POST") {
+        val req = org.json.JSONObject(ex.requestBody.bufferedReader().readText())
+        val created = org.json.JSONObject().apply {
+          put("id", 77L)
+          put("holder_name", req.getString("holder_name"))
+          put("bank_name", req.getString("bank_name"))
+          put("account_or_card_number", req.getString("account_or_card_number"))
+          put("phone_number", req.optString("phone_number"))
+          put("currency_code", req.optString("currency_code", "CUP"))
+          put("supports_transfer", req.optBoolean("supports_transfer", true))
+          put("supports_transfermovil", req.optBoolean("supports_transfermovil", true))
+          put("qr_url", "/media/qr_77.png")
+          put("is_active", true)
+        }
+        storedAccounts.clear()
+        storedAccounts.add(created)
+        val raw = created.toString()
+        ex.sendResponseHeaders(200, raw.toByteArray().size.toLong())
+        ex.responseBody.use { it.write(raw.toByteArray()) }
+      } else {
+        val arr = org.json.JSONArray()
+        storedAccounts.forEach { arr.put(it) }
+        val raw = arr.toString()
+        ex.sendResponseHeaders(200, raw.toByteArray().size.toLong())
+        ex.responseBody.use { it.write(raw.toByteArray()) }
+      }
+    }
+    server.createContext("/closings/store-shifts/19/reopen") { ex ->
+      reopenedShiftId = 19L
+      val body = """{"id":19,"store_id":1,"store_name":"Tienda 1","status":"OPEN","opened_by_name":"Pedro"}"""
+      ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(body.toByteArray()) }
+    }
+    server.start()
+
+    try {
+      val baseUrl = "http://127.0.0.1:${server.address.port}"
+      val client = NexoApiClient()
+
+      val imgUrl = client.uploadProductImage(baseUrl, "tok", 5L, byteArrayOf(1, 2, 3), null).getOrThrow()
+      assertEquals("/media/products/5.jpg", imgUrl)
+
+      val createdAcc = client.upsertPaymentAccount(
+        baseUrl = baseUrl,
+        token = "tok",
+        existingId = null,
+        holderName = "Ana López",
+        bankName = "BANDEC",
+        accountOrCardNumber = "9224123456789012",
+        phoneNumber = "52345678",
+        currencyCode = "CUP",
+        supportsTransfer = true,
+        supportsTransfermovil = true,
+      ).getOrThrow()
+      assertEquals(77L, createdAcc.id)
+      assertEquals("9012", createdAcc.lastFourDigits)
+
+      // Simulate reinstall recovery into Repository
+      val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<NexoApplication>()
+      val repo = app.container.repository
+      val pulledAccounts = client.getPaymentAccounts(baseUrl, "tok").getOrThrow()
+      repo.replaceSyncedPaymentAccounts(pulledAccounts, baseUrl)
+      val savedAccounts = repo.paymentAccountsFlow.first()
+      assertEquals(1, savedAccounts.size)
+      assertEquals("BANDEC", savedAccounts[0].bankName)
+      assertEquals("$baseUrl/media/qr_77.png", savedAccounts[0].qrImagePath)
+
+      val parsedProds = ServerJsonParser.parseProducts(
+        """[{"id":5,"code":"P-5","name":"Café","costPriceCents":100,"salePriceCents":200,"stock":10,"minStock":1,"image_url":"/media/products/5.jpg","isActive":1,"updatedAt":100}]"""
+      )
+      repo.upsertSyncedProducts(parsedProds, serverBaseUrl = baseUrl)
+      val savedProd = repo.productsFlow.first().first { it.id == 5L }
+      assertEquals("$baseUrl/media/products/5.jpg", savedProd.imagePath)
+
+      val reopened = client.reopenStoreShift(baseUrl, "tok", 19L, "Revisión contable").getOrThrow()
+      assertEquals(19L, reopenedShiftId)
+      assertEquals("OPEN", reopened?.status)
+    } finally {
       server.stop(0)
     }
   }

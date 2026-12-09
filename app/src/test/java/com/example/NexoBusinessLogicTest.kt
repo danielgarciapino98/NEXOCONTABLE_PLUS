@@ -1876,27 +1876,54 @@ class NexoBusinessLogicTest {
   }
 
   @Test
-  fun `shift close cash-stock compensation evaluates at sale price and marks compensated cuadre`() = runBlocking {
-    repository.setupBusinessAndAdmin("Cuadre Compensado", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
+  fun `strict shift cuadre rejects cash-stock compensation when merchandise is missing or excess`() = runBlocking {
+    repository.setupBusinessAndAdmin("Cuadre Estricto", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
     val shId = repository.openShift(0L, "", "admin").getOrThrow()
     val prod = repository.saveProduct(null, "CMP-1", "Refresco", "", "Bebidas", 500L, 1_000L, 5.0, 1.0, performedBy = "admin").getOrThrow()
 
-    // Physical count = 4 (-1 unit = -1000 cents at sale price), counted cash = +1000 cents -> compensated!
-    val eval = com.example.core.evaluateShiftCuadre(
+    // Even if counted cash (+1000) matches missing stock value (-1000), missing merchandise NEVER balances a shift
+    val evalMissing = com.example.core.evaluateShiftCuadre(
       cashDiffCents = 1_000L,
       transferDiffCents = 0L,
       stockValueCents = -1_000L,
       valuationMethod = "SALE_PRICE",
       excessUnits = 0.0,
+      missingUnits = 1.0,
     )
-    assertEquals(com.example.core.ShiftCuadreStatus.COMPENSATED, eval.status)
-    assertEquals(0L, eval.netBalanceCents)
+    assertEquals(com.example.core.ShiftCuadreStatus.DISCREPANCY, evalMissing.status)
+    assertFalse(evalMissing.isBalanced)
+    assertFalse(evalMissing.isCompensated)
+    assertEquals(0L, evalMissing.netBalanceCents)
+
+    // Excess merchandise also NEVER balances a shift, even with zero money difference
+    val evalExcess = com.example.core.evaluateShiftCuadre(
+      cashDiffCents = 0L,
+      transferDiffCents = 0L,
+      stockValueCents = 0L,
+      valuationMethod = "SALE_PRICE",
+      excessUnits = 2.0,
+      missingUnits = 0.0,
+    )
+    assertEquals(com.example.core.ShiftCuadreStatus.DISCREPANCY, evalExcess.status)
+    assertFalse(evalExcess.isBalanced)
+
+    // Exact match only when cash, transfer, and physical stock all match
+    val evalExact = com.example.core.evaluateShiftCuadre(
+      cashDiffCents = 0L,
+      transferDiffCents = 0L,
+      stockValueCents = 0L,
+      valuationMethod = "SALE_PRICE",
+      excessUnits = 0.0,
+      missingUnits = 0.0,
+    )
+    assertEquals(com.example.core.ShiftCuadreStatus.EXACT, evalExact.status)
+    assertTrue(evalExact.isBalanced)
 
     repository.closeShift(
       shiftId = shId,
       countedCashCents = 1_000L,
       breakdownJson = "[]",
-      notes = "Venta sin registrar cubierta con efectivo",
+      notes = "Falta 1 unidad de mercancía",
       username = "admin",
       stockDifferenceCents = -1_000L,
       reportedTransferCents = 0L,
@@ -1905,7 +1932,8 @@ class NexoBusinessLogicTest {
 
     val closed = repository.getShift(shId)!!
     val json = JSONObject(closed.summaryJson)
-    assertTrue(json.getBoolean("isCompensated"))
+    assertFalse(json.getBoolean("isCompensated"))
+    assertEquals(1.0, json.optDouble("missingUnits", 0.0), 0.001)
     assertEquals(0L, json.getLong("netBalanceCents"))
     assertEquals(4.0, db.productDao().getById(prod.id)!!.stock, 0.001)
 
@@ -1914,9 +1942,10 @@ class NexoBusinessLogicTest {
       symbol = "CUP ",
       dateFormat = "dd/MM/yyyy",
       paperWidthMm = 58,
-      businessName = "Cuadre Compensado",
+      businessName = "Cuadre Estricto",
     )
-    assertTrue(preview.contains("CUADRE COMPENSADO"))
+    assertTrue(preview.contains("RESULTADO: DESCUADRE"))
+    assertFalse(preview.contains("COMPENSADO"))
   }
 
   @Test
@@ -1980,15 +2009,25 @@ class NexoBusinessLogicTest {
   }
 
   @Test
-  fun `owner receives real shift discrepancy alerts while compensated closes trigger none and reopen clears alert`() = runBlocking {
+  fun `owner receives discrepancy alerts whenever cash or stock differs and accountant can reopen shift`() = runBlocking {
     repository.setupBusinessAndAdmin("Cuadres Dueño", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
     val pedro = repository.createSellerUser("Pedro Vendedor", "pedro", "9999").getOrThrow()
+    val accHash = com.example.core.PasswordHasher.hash("3333")
+    val accountant = com.example.data.local.UserAccountEntity(
+      username = "laura",
+      displayName = "Laura Contadora",
+      role = "ACCOUNTANT",
+      passwordHash = accHash.hashBase64,
+      passwordSalt = accHash.saltBase64,
+      isActive = true,
+      createdAt = System.currentTimeMillis(),
+    ).also { db.userAccountDao().insert(it) }
     val prod = repository.saveProduct(null, "SHF-1", "Refresco", "", "Bebidas", 500L, 1_000L, 10.0, 1.0, performedBy = "admin").getOrThrow()
 
-    // Shift 1 (opened by pedro, closed by admin as compensated) -> NO discrepancy alert
-    val shComp = repository.openShift(0L, "", pedro.username).getOrThrow()
+    // Shift 1: extra cash (+1000) + missing merchandise (-1000) -> STILL triggers discrepancy alert under strict cuadre
+    val shNetZero = repository.openShift(0L, "", pedro.username).getOrThrow()
     repository.closeShift(
-      shiftId = shComp,
+      shiftId = shNetZero,
       countedCashCents = 1_000L,
       breakdownJson = "[]",
       notes = "",
@@ -1998,7 +2037,7 @@ class NexoBusinessLogicTest {
       stockAdjustments = listOf(com.example.data.repository.ShiftStockAdjustment(prod.id, 9.0)),
     ).getOrThrow()
 
-    // Shift 2 (opened by pedro, closed by admin with real 500 shortage) -> triggers alert for Owner
+    // Shift 2: real 500 shortage -> also triggers alert
     val shShort = repository.openShift(0L, "", pedro.username).getOrThrow()
     repository.closeShift(
       shiftId = shShort,
@@ -2014,16 +2053,22 @@ class NexoBusinessLogicTest {
     val shiftsAfterClose = repository.workShiftsFlow.first()
     val users = repository.usersFlow.first()
     val alerts = NexoViewModel.extractDiscrepantShiftAlerts(shiftsAfterClose, users)
-    assertEquals(1, alerts.size)
-    assertEquals(shShort, alerts.first().shiftId)
-    assertEquals("Pedro Vendedor", alerts.first().displayName)
-    assertEquals(-500L, alerts.first().netBalanceCents)
-    assertFalse(alerts.first().isSurplus)
+    assertEquals(2, alerts.size)
+    val shortAlert = alerts.first { it.shiftId == shShort }
+    assertEquals("Pedro Vendedor", shortAlert.displayName)
+    assertEquals(-500L, shortAlert.netBalanceCents)
+    assertFalse(shortAlert.isSurplus)
 
-    // Reopening the discrepant shift clears it from pending discrepancy alerts
-    repository.reopenLastShift(shShort, "admin").getOrThrow()
+    // Seller is rejected when attempting to reopen shift
+    val sellerReopen = repository.reopenLastShift(shShort, pedro.username)
+    assertTrue(sellerReopen.isFailure)
+
+    // Accountant can reopen the discrepant shift, clearing its alert and making it active again
+    repository.reopenLastShift(shShort, accountant.username).getOrThrow()
     val alertsAfterReopen = NexoViewModel.extractDiscrepantShiftAlerts(repository.workShiftsFlow.first(), users)
-    assertTrue(alertsAfterReopen.isEmpty())
+    assertEquals(1, alertsAfterReopen.size)
+    assertEquals(shNetZero, alertsAfterReopen.first().shiftId)
+    assertEquals(shShort, repository.activeShiftFlow.first()?.id)
   }
 
   @Test

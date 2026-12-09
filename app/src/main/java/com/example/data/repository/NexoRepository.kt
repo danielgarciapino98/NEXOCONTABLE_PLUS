@@ -33,6 +33,8 @@ import com.example.data.local.SessionPreferences
 import com.example.data.local.UserAccountEntity
 import com.example.data.local.WorkShiftEntity
 import com.example.data.remote.ServerExpenseDto
+import com.example.data.remote.ServerJsonParser
+import com.example.data.remote.ServerPaymentAccountDto
 import com.example.data.remote.ServerProductDto
 import com.example.data.remote.ServerSaleDto
 import com.example.data.remote.ServerUserDto
@@ -41,8 +43,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
-import org.json.JSONObject
 import java.util.UUID
+import org.json.JSONObject
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -184,6 +187,9 @@ class NexoRepository(
   private fun isOwnerOrAdminRole(role: String?): Boolean =
     role.equals("OWNER", ignoreCase = true) || role.equals("ADMIN", ignoreCase = true)
 
+  private fun isOwnerAdminOrAccountantRole(role: String?): Boolean =
+    isOwnerOrAdminRole(role) || role.equals("ACCOUNTANT", ignoreCase = true)
+
   private fun isCatalogOrWarehouseRole(role: String?): Boolean =
     isOwnerOrAdminRole(role) || role.equals("WAREHOUSE", ignoreCase = true)
 
@@ -196,6 +202,19 @@ class NexoRepository(
     if (resolvedUser != null) {
       if (!resolvedUser.isActive || !isOwnerOrAdminRole(resolvedUser.role)) {
         throw BusinessRuleException("Solo el dueño o administrador puede realizar esta operación.")
+      }
+    }
+  }
+
+  private suspend fun requireAdminOrAccountantCaller(explicitCaller: String? = null) {
+    val allUsers = userDao.getAllUsers()
+    if (allUsers.isEmpty()) return
+    val candidate = explicitCaller?.trim()?.takeIf { it.isNotEmpty() }
+    val resolvedUser = candidate?.let { userDao.findAnyByUsername(it) }
+      ?: sessionPreferences.loggedInUsername.first()?.let { userDao.findAnyByUsername(it) }
+    if (resolvedUser != null) {
+      if (!resolvedUser.isActive || !isOwnerAdminOrAccountantRole(resolvedUser.role)) {
+        throw BusinessRuleException("Solo el dueño, administrador o contador puede realizar esta operación.")
       }
     }
   }
@@ -287,6 +306,7 @@ class NexoRepository(
     val now = System.currentTimeMillis()
     db.withTransaction {
       var excessUnits = 0.0
+      var missingUnits = 0.0
       if (stockAdjustments.isNotEmpty()) {
         for (adj in stockAdjustments) {
           val product = productDao.getById(adj.productId) ?: continue
@@ -295,7 +315,7 @@ class NexoRepository(
           }
           val delta = adj.realStock - product.stock
           if (abs(delta) < 0.0001) continue
-          if (delta > 0.0001) excessUnits += delta
+          if (delta > 0.0001) excessUnits += delta else missingUnits += -delta
           val cleanFinal = if (abs(adj.realStock) < 0.0001) 0.0 else adj.realStock
           val movementType = if (delta < 0.0) MovementType.LOSS else MovementType.ADJUSTMENT
           val movementReason = if (delta < 0.0) {
@@ -387,6 +407,7 @@ class NexoRepository(
         stockValueCents = stockDifferenceCents,
         valuationMethod = valuationMethod,
         excessUnits = excessUnits,
+        missingUnits = missingUnits,
       )
 
       val summary = JSONObject().apply {
@@ -411,6 +432,7 @@ class NexoRepository(
         put("valuationMethod", valuationMethod)
         put("stockDifferenceCents", stockDifferenceCents)
         put("excessUnits", excessUnits)
+        put("missingUnits", missingUnits)
         put("netBalanceCents", cuadreEval.netBalanceCents)
         put("isCompensated", cuadreEval.isCompensated)
         put("writeOffCents", writeOffCents)
@@ -463,7 +485,7 @@ class NexoRepository(
   }
 
   suspend fun reopenLastShift(shiftId: Long, performedBy: String): Result<Long> = runCatching {
-    requireAdminCaller(performedBy)
+    requireAdminOrAccountantCaller(performedBy)
     if (workShiftDao.getActive() != null) {
       throw BusinessRuleException("Ya hay un turno abierto. Ciérralo antes de reabrir el anterior.")
     }
@@ -2402,10 +2424,29 @@ class NexoRepository(
     sessionPreferences.replaceSavedCategories(categoryNames)
   }
 
+  suspend fun updateProductImagePath(
+    productId: Long,
+    imagePath: String?,
+    clear: Boolean = false,
+  ) {
+    db.withTransaction {
+      val current = productDao.getById(productId) ?: return@withTransaction
+      val nextPath = when {
+        clear -> null
+        !imagePath.isNullOrBlank() -> imagePath
+        else -> current.imagePath
+      }
+      if (nextPath != current.imagePath) {
+        productDao.update(current.copy(imagePath = nextPath, updatedAt = System.currentTimeMillis()))
+      }
+    }
+  }
+
   suspend fun upsertSyncedProducts(
     serverProducts: List<ServerProductDto>,
     warehouseStock: Map<Long, Double>? = null,
     fullReplace: Boolean = false,
+    serverBaseUrl: String = "",
   ) {
     db.withTransaction {
       val existingList = productDao.getAllProducts()
@@ -2417,6 +2458,13 @@ class NexoRepository(
           ?: sp.stock
           ?: existing?.stock
           ?: 0.0
+        val remoteImg = ServerJsonParser.resolveMediaUrl(serverBaseUrl, sp.imageUrl)
+        val localExisting = existing?.imagePath?.takeIf { path ->
+          !path.startsWith("http://", ignoreCase = true) &&
+            !path.startsWith("https://", ignoreCase = true) &&
+            File(path).exists()
+        }
+        val resolvedImagePath = remoteImg ?: localExisting
         ProductEntity(
           id = sp.id,
           code = sp.code.trim().uppercase(),
@@ -2427,7 +2475,7 @@ class NexoRepository(
           salePriceCents = sp.salePriceCents,
           stock = resolvedStock,
           minStock = sp.minStock,
-          imagePath = existing?.imagePath,
+          imagePath = resolvedImagePath,
           isActive = sp.isActive,
           createdAt = existing?.createdAt ?: sp.updatedAt,
           updatedAt = sp.updatedAt,
@@ -2440,6 +2488,50 @@ class NexoRepository(
         }
       } else if (mapped.isNotEmpty()) {
         productDao.insertAll(mapped)
+      }
+    }
+  }
+
+  suspend fun replaceSyncedPaymentAccounts(
+    serverAccounts: List<ServerPaymentAccountDto>,
+    serverBaseUrl: String = "",
+  ) {
+    db.withTransaction {
+      val existingById = paymentAccountDao.getAll().associateBy { it.id }
+      val mapped = serverAccounts.map { acc ->
+        val existing = existingById[acc.id]
+        val remoteQr = ServerJsonParser.resolveMediaUrl(serverBaseUrl, acc.qrUrl)
+        val base64Qr = acc.qrBase64?.takeIf { it.isNotBlank() }?.let { raw ->
+          if (raw.startsWith("data:", ignoreCase = true)) raw else "data:image/png;base64,$raw"
+        }
+        val localExistingQr = existing?.qrImagePath?.takeIf { path ->
+          !path.startsWith("http://", ignoreCase = true) &&
+            !path.startsWith("https://", ignoreCase = true) &&
+            !path.startsWith("data:", ignoreCase = true) &&
+            File(path).exists()
+        }
+        val digits = acc.accountOrCardNumber.filter { it.isDigit() }
+        val lastFour = acc.lastFourDigits.ifBlank {
+          if (digits.length >= 4) digits.takeLast(4) else acc.accountOrCardNumber.takeLast(4)
+        }
+        PaymentAccountEntity(
+          id = acc.id,
+          holderName = acc.holderName.trim(),
+          bankName = acc.bankName.trim(),
+          accountOrCardNumber = acc.accountOrCardNumber.trim(),
+          lastFourDigits = lastFour,
+          phoneNumber = acc.phoneNumber.trim(),
+          currencyCode = acc.currencyCode.trim().uppercase().ifEmpty { "CUP" },
+          qrImagePath = remoteQr ?: base64Qr ?: localExistingQr,
+          supportsTransfer = acc.supportsTransfer,
+          supportsTransfermovil = acc.supportsTransfermovil,
+          isActive = acc.isActive,
+          createdAt = acc.createdAt,
+        )
+      }
+      paymentAccountDao.deleteAll()
+      if (mapped.isNotEmpty()) {
+        paymentAccountDao.insertAll(mapped)
       }
     }
   }
