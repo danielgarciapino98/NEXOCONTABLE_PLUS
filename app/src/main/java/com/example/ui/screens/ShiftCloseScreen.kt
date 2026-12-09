@@ -732,7 +732,8 @@ fun ShiftCloseScreen(
             val hasUnitDiscrepancy = missingUnits > 0.0001 || excessUnits > 0.0001
             Text(
               text = when {
-                cuadreEval.isBalanced -> "Cuadre: Exacto"
+                cuadreEval.status == ShiftCuadreStatus.EXACT -> "Cuadre: Exacto"
+                cuadreEval.status == ShiftCuadreStatus.COMPENSATED -> "Cuadre: Conteo físico"
                 cashDiff != 0L -> "Descuadre ef.: ${Formatters.formatMoney(cashDiff, sym, includeSign = true)}"
                 transferDiff != 0L -> "Descuadre transf.: ${Formatters.formatMoney(transferDiff, sym, includeSign = true)}"
                 else -> "Descuadre de mercancía"
@@ -748,12 +749,12 @@ fun ShiftCloseScreen(
             Text(
               text = if (stockDiffs.isEmpty()) "Conteo: sin dif." else "${stockDiffs.size} dif. stock",
               style = MaterialTheme.typography.labelMedium,
-              color = if (hasUnitDiscrepancy) nexo.loss else MaterialTheme.colorScheme.onSurfaceVariant,
+              color = if (cuadreEval.isBalanced) nexo.profit else if (hasUnitDiscrepancy) nexo.loss else MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
           Button(
             onClick = {
-              if (discrepancyLines.isNotEmpty()) {
+              if (!cuadreEval.isBalanced && discrepancyLines.isNotEmpty()) {
                 showDiscrepancyConfirm = true
               } else {
                 submitCloseShift()
@@ -840,7 +841,14 @@ fun ShiftCloseScreen(
               fontWeight = FontWeight.Bold,
               style = MaterialTheme.typography.labelMedium,
             )
-            if (!cuadreEval.isBalanced) {
+            if (cuadreEval.status == ShiftCuadreStatus.COMPENSATED) {
+              Text(
+                text = "ESTADO: CUADRE POR CONTEO FÍSICO (salida = efectivo + transf. + gastos + mermas)",
+                color = nexo.profitContainer,
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.labelSmall,
+              )
+            } else if (!cuadreEval.isBalanced) {
               Text(
                 text = "ESTADO: DESCUADRE • Balance neto ($valuationLabel): ${Formatters.formatMoney(cuadreEval.netBalanceCents, sym, includeSign = true)}",
                 color = if (cuadreEval.netBalanceCents < 0L) Color(0xFFFCA5A5) else Color(0xFFFDE68A),
@@ -1772,10 +1780,10 @@ private fun ServerShiftClosingScreen(
               verticalAlignment = Alignment.CenterVertically,
             ) {
               Text(
-                text = if (cuadreEval.isBalanced) {
-                  "Cuadre neto: Exacto"
-                } else {
-                  "Descuadre neto: ${Formatters.formatMoney(cuadreEval.netBalanceCents, sym, includeSign = true)}"
+                text = when {
+                  cuadreEval.status == ShiftCuadreStatus.EXACT -> "Cuadre neto: Exacto"
+                  cuadreEval.status == ShiftCuadreStatus.COMPENSATED -> "Cuadre: Conteo físico exacto"
+                  else -> "Descuadre neto: ${Formatters.formatMoney(cuadreEval.netBalanceCents, sym, includeSign = true)}"
                 },
                 style = MaterialTheme.typography.labelMedium,
                 color = if (cuadreEval.isBalanced) nexo.profit else if (cuadreEval.netBalanceCents < 0L) nexo.loss else nexo.warning,
@@ -1784,7 +1792,7 @@ private fun ServerShiftClosingScreen(
               Text(
                 text = if (invSummary.diffCount == 0) "Inventario sin dif." else "${invSummary.diffCount} dif. stock",
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (cuadreEval.isBalanced) nexo.profit else MaterialTheme.colorScheme.onSurfaceVariant,
               )
             }
             Button(
@@ -1801,9 +1809,7 @@ private fun ServerShiftClosingScreen(
                   invalidLine != null -> formError = "Cantidad física inválida en ${invalidLine.name}."
                   else -> {
                     formError = null
-                    val hasDiscrepancy = parsedCash != audit.expectedCashCents ||
-                      parsedTransfer != audit.expectedTransferCents ||
-                      invSummary.diffCount > 0
+                    val hasDiscrepancy = !cuadreEval.isBalanced
                     if (hasDiscrepancy) {
                       showFinalConfirm = true
                     } else {

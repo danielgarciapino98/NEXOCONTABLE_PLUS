@@ -167,13 +167,17 @@ fun CuadreResultBanner(
   val hasUnitDiff = missingUnits > 0.0001 || excessUnits > 0.0001
   val isExact = evaluation.status == ShiftCuadreStatus.EXACT && !hasUnitDiff &&
     abs(evaluation.moneyDiffCents) <= 1L && abs(evaluation.stockValueCents) <= 1L
+  val isPhysicalCuadre = evaluation.status == ShiftCuadreStatus.COMPENSATED &&
+    evaluation.isBalanced &&
+    excessUnits <= 0.0001 &&
+    abs(evaluation.netBalanceCents) <= 1L
   val containerColor = when {
-    isExact -> nexo.profitContainer
+    isExact || isPhysicalCuadre -> nexo.profitContainer
     evaluation.netBalanceCents < 0L -> nexo.lossContainer
     else -> nexo.warningContainer
   }
   val accentColor = when {
-    isExact -> nexo.profit
+    isExact || isPhysicalCuadre -> nexo.profit
     evaluation.netBalanceCents < 0L -> nexo.loss
     else -> nexo.warning
   }
@@ -187,6 +191,7 @@ fun CuadreResultBanner(
       Text(
         text = when {
           isExact -> "CUADRE EXACTO"
+          isPhysicalCuadre -> "CUADRE POR CONTEO FÍSICO"
           evaluation.netBalanceCents < 0L -> "DESCUADRE: FALTANTE NETO ($valuationLabel)"
           evaluation.netBalanceCents > 0L -> "DESCUADRE: SOBRANTE NETO ($valuationLabel)"
           else -> "DESCUADRE EN CONTEO ($valuationLabel)"
@@ -204,7 +209,11 @@ fun CuadreResultBanner(
       }
       if (hasUnitDiff) {
         Text(
-          text = "Mercancía: faltan ${Formatters.formatQuantity(missingUnits)} u. • sobran ${Formatters.formatQuantity(excessUnits)} u. (${Formatters.formatMoney(evaluation.stockValueCents, currencySymbol, includeSign = true)})",
+          text = if (isPhysicalCuadre) {
+            "Salida sin POS: ${Formatters.formatQuantity(missingUnits)} u. (${Formatters.formatMoney(-evaluation.stockValueCents, currencySymbol)}) • Dinero respaldo: ${Formatters.formatMoney(evaluation.moneyDiffCents, currencySymbol, includeSign = true)}"
+          } else {
+            "Mercancía: faltan ${Formatters.formatQuantity(missingUnits)} u. • sobran ${Formatters.formatQuantity(excessUnits)} u. (${Formatters.formatMoney(evaluation.stockValueCents, currencySymbol, includeSign = true)})"
+          },
           style = MaterialTheme.typography.bodySmall,
         )
       }

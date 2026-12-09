@@ -1515,7 +1515,13 @@ class PdfGenerator(private val context: Context) {
         if (writeOffCents > 0L || stockDiffCents < 0L || missingUnitsStored > 0.0001) redColor else greenColor,
       )
     }
-    if (!cuadreEval.isBalanced) {
+    if (cuadreEval.status == com.example.core.ShiftCuadreStatus.COMPENSATED) {
+      kpis += ReportKpi(
+        "Estado de Cuadre",
+        "Conteo Físico Exacto",
+        greenColor,
+      )
+    } else if (!cuadreEval.isBalanced) {
       kpis += ReportKpi(
         "Balance Neto (Descuadre)",
         Formatters.formatMoney(cuadreEval.netBalanceCents, sym, includeSign = true),

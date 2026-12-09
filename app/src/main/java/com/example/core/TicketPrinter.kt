@@ -715,8 +715,15 @@ class TicketPrinter(
         else if (stockDiffCents > 0L) add("VAL. SOBR. MERC.: +${Formatters.formatMoney(stockDiffCents, symbol)}")
       }
       lines += separator(cols)
-      if (cuadreEval.isBalanced) {
+      if (cuadreEval.status == ShiftCuadreStatus.EXACT) {
         lines += "RESULTADO: TURNO CUADRADO"
+      } else if (cuadreEval.status == ShiftCuadreStatus.COMPENSATED) {
+        lines += "RESULTADO: CUADRE POR CONTEO FISICO"
+        if (missingUnitsStored > 0.0001) {
+          lines += wrapLine("Salida sin POS: ${Formatters.formatQuantity(missingUnitsStored)} u. (${Formatters.formatMoney(-stockDiffCents, symbol)})", cols)
+        }
+        lines += formatRow("Dinero respaldo:", Formatters.formatMoney(cuadreEval.moneyDiffCents, symbol, includeSign = true), cols)
+        lines += formatRow("Balance neto ($valLabel):", Formatters.formatMoney(cuadreEval.netBalanceCents, symbol, includeSign = true), cols)
       } else {
         lines += "RESULTADO: DESCUADRE"
         statusSummary.forEach { lines += wrapLine(it, cols) }
@@ -937,7 +944,8 @@ class TicketPrinter(
       lines += formatRow("Dif. mercancía:", Formatters.formatMoney(stockDiffCents, sym, includeSign = true), cols)
       lines += formatRow("BALANCE NETO:", Formatters.formatMoney(cuadre.netBalanceCents, sym, includeSign = true), cols)
       val statusTxt = when {
-        cuadre.isBalanced -> "CUADRE EXACTO"
+        cuadre.status == ShiftCuadreStatus.EXACT -> "CUADRE EXACTO"
+        cuadre.status == ShiftCuadreStatus.COMPENSATED -> "CUADRE POR CONTEO FISICO"
         cuadre.netBalanceCents < 0L -> "DESCUADRE (FALTANTE)"
         cuadre.netBalanceCents > 0L -> "DESCUADRE (SOBRANTE)"
         else -> "DESCUADRE EN CONTEO"

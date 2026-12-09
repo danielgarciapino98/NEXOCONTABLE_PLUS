@@ -45,17 +45,35 @@ fun evaluateShiftCuadre(
   val moneyDiff = cashDiffCents + transferDiffCents
   val netBalance = moneyDiff + stockValueCents
   val atSalePrice = valuationMethod != "COST_PRICE"
+  val hasExcess = excessUnits > 0.0001
+  val hasMissing = missingUnits > 0.0001
   val hasMoneyDiff = cashDiffCents != 0L || transferDiffCents != 0L
-  val hasUnitDiff = abs(excessUnits) > 0.0001 || abs(missingUnits) > 0.0001
-  val hasStockDiff = stockValueCents != 0L || hasUnitDiff
+  val hasStockDiff = stockValueCents != 0L || hasExcess || hasMissing
   val isExact = !hasMoneyDiff && !hasStockDiff
-  val status = if (isExact) ShiftCuadreStatus.EXACT else ShiftCuadreStatus.DISCREPANCY
+  val isPhysicalCountCuadre = !isExact &&
+    atSalePrice &&
+    !hasExcess &&
+    hasMissing &&
+    stockValueCents < 0L &&
+    cashDiffCents >= 0L &&
+    transferDiffCents >= 0L &&
+    moneyDiff > 0L &&
+    abs(netBalance) <= 1L
+  val status = when {
+    isExact -> ShiftCuadreStatus.EXACT
+    isPhysicalCountCuadre -> ShiftCuadreStatus.COMPENSATED
+    else -> ShiftCuadreStatus.DISCREPANCY
+  }
   val reason = when {
     isExact -> ""
-    hasUnitDiff && hasMoneyDiff ->
-      "La salida de mercancía no coincide con ventas, mermas, efectivo, transferencias y gastos"
-    hasUnitDiff ->
-      "Hay mercancía de más o de menos en el conteo físico; el turno no cuadra"
+    isPhysicalCountCuadre ->
+      "La salida física de mercancía (incluyendo ventas sin usar el teléfono) coincide exactamente con el efectivo + transferencias + gastos + mermas"
+    hasExcess ->
+      "Hay mercancía de más en el conteo físico; el sobrante físico siempre es descuadre"
+    hasMissing && moneyDiff == 0L ->
+      "Falta mercancía en el conteo físico sin dinero contado que respalde su salida"
+    hasMissing && hasMoneyDiff ->
+      "La salida física de mercancía no coincide con el efectivo + transferencias + gastos + mermas"
     else ->
       "El efectivo o las transferencias contadas no coinciden con lo esperado"
   }
@@ -66,8 +84,8 @@ fun evaluateShiftCuadre(
     stockValueCents = stockValueCents,
     netBalanceCents = netBalance,
     status = status,
-    isBalanced = isExact,
-    isCompensated = false,
+    isBalanced = isExact || isPhysicalCountCuadre,
+    isCompensated = isPhysicalCountCuadre,
     isStockEvaluatedAtSalePrice = atSalePrice,
     reason = reason,
   )
