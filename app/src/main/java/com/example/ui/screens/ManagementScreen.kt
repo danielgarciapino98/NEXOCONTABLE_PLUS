@@ -3,8 +3,10 @@ package com.example.ui.screens
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -316,12 +318,20 @@ private fun SettingsTab(
   val btAdapter = remember { BluetoothAdapter.getDefaultAdapter() }
   val isBtAdapterEnabled = remember(btController.hasPermission, btRefreshTick) { btAdapter?.isEnabled == true }
   val bondedPrinters = remember(btController.hasPermission, isBtAdapterEnabled, btRefreshTick) {
-    if (!btController.hasPermission) {
+    val hasBtConnectPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+        PackageManager.PERMISSION_GRANTED
+    } else {
+      true
+    }
+    if (!btController.hasPermission || !hasBtConnectPermission) {
       emptyList()
     } else {
-      runCatching {
+      try {
         btAdapter?.bondedDevices?.map { it.address to (it.name ?: it.address) } ?: emptyList()
-      }.getOrDefault(emptyList())
+      } catch (_: SecurityException) {
+        emptyList()
+      }
     }
   }
 

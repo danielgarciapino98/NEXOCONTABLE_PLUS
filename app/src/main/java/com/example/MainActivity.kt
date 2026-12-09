@@ -1,5 +1,6 @@
 package com.example
 
+import android.annotation.SuppressLint
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Bundle
@@ -136,6 +137,7 @@ class MainActivity : ComponentActivity() {
   }
 
   /** Captura de pistola lectora HID: rafaga de caracteres + Enter. */
+  @SuppressLint("RestrictedApi")
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
     val vm = nexoViewModel
     if (event.action == KeyEvent.ACTION_DOWN && vm != null) {
