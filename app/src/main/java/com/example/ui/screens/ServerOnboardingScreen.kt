@@ -67,6 +67,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.core.SUPPORTED_CURRENCIES
 import com.example.core.ServerUiLabels
+import com.example.data.remote.ServerStoreDto
 import com.example.data.remote.ServerUserDto
 import com.example.ui.AuthGateState
 import com.example.ui.components.NexoLogoImage
@@ -79,6 +80,7 @@ import com.example.ui.theme.NavyDark
 fun ServerOnboardingScreen(
   onboardingState: AuthGateState.NeedsServerOnboarding,
   serverUsers: List<ServerUserDto>,
+  stores: List<ServerStoreDto> = emptyList(),
   isBusy: Boolean,
   onSubmitAccount: (displayName: String, newUsername: String, newPassword: String, onSuccess: () -> Unit) -> Unit,
   onSubmitBusiness: (
@@ -94,6 +96,7 @@ fun ServerOnboardingScreen(
     username: String,
     password: String,
     roleCode: String,
+    assignedStoreIds: List<Long>,
     onSuccess: () -> Unit,
   ) -> Unit,
   onFinishOnboarding: () -> Unit,
@@ -437,11 +440,13 @@ fun ServerOnboardingScreen(
               var workerUsername by rememberSaveable { mutableStateOf("") }
               var workerPassword by rememberSaveable { mutableStateOf("") }
               var selectedRole by rememberSaveable { mutableStateOf("SELLER") }
+              var selectedStoreIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
               var showWorkerPassword by remember { mutableStateOf(false) }
               var localError by remember { mutableStateOf<String?>(null) }
 
               val workersList = serverUsers.filter {
-                !it.username.equals(onboardingState.currentUsername, ignoreCase = true) &&
+                !it.isBootstrap &&
+                  !it.username.equals(onboardingState.currentUsername, ignoreCase = true) &&
                   !it.username.equals("admin", ignoreCase = true)
               }
 
@@ -451,7 +456,7 @@ fun ServerOnboardingScreen(
                 fontWeight = FontWeight.SemiBold,
               )
               Text(
-                text = "Crea las cuentas de tus vendedores, cajeros o almaceneros para que inicien sesión desde sus teléfonos.",
+                text = "Crea las cuentas de tus vendedores, almaceneros o contadores para que inicien sesión desde sus teléfonos.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
@@ -568,9 +573,9 @@ fun ServerOnboardingScreen(
                   ) {
                     val roleOptions = listOf(
                       "SELLER" to "Vendedor",
-                      "CASHIER" to "Cajero",
                       "WAREHOUSE" to "Almacenero",
-                      "ADMIN" to "Administrador",
+                      "ACCOUNTANT" to "Contador",
+                      "OWNER" to "Dueño",
                     )
                     roleOptions.forEach { (code, label) ->
                       FilterChip(
@@ -579,6 +584,29 @@ fun ServerOnboardingScreen(
                         label = { Text(label) },
                         modifier = Modifier.testTag("onboarding_role_${code.lowercase()}"),
                       )
+                    }
+                  }
+
+                  if (selectedRole == "SELLER" && stores.isNotEmpty()) {
+                    Text(
+                      text = "Tiendas asignadas (opcional):",
+                      style = MaterialTheme.typography.labelMedium,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                      horizontalArrangement = Arrangement.spacedBy(8.dp),
+                      verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                      stores.filter { it.isActive }.forEach { store ->
+                        val isPicked = store.id in selectedStoreIds
+                        FilterChip(
+                          selected = isPicked,
+                          onClick = {
+                            selectedStoreIds = if (isPicked) selectedStoreIds - store.id else selectedStoreIds + store.id
+                          },
+                          label = { Text(store.name) },
+                        )
+                      }
                     }
                   }
 
@@ -604,10 +632,12 @@ fun ServerOnboardingScreen(
                             cleanUser,
                             workerPassword,
                             selectedRole,
+                            if (selectedRole == "SELLER") selectedStoreIds.toList() else emptyList(),
                           ) {
                             workerDisplayName = ""
                             workerUsername = ""
                             workerPassword = ""
+                            selectedStoreIds = emptySet()
                             localError = null
                           }
                         }

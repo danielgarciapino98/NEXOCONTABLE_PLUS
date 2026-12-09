@@ -43,7 +43,9 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PointOfSale
+import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.ShoppingBag
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -91,25 +93,26 @@ import com.example.core.TicketPrinter
 import com.example.data.local.CashMovementType
 import com.example.data.local.PaymentMethod
 import com.example.data.local.WorkShiftEntity
+import com.example.data.remote.ServerAssignmentDto
 import com.example.data.remote.ServerConnectionStatus
-import org.json.JSONArray
-import org.json.JSONObject
+import com.example.data.remote.ServerGlobalCycleSummaryDto
 import com.example.ui.AuthGateState
 import com.example.ui.NexoAppState
 import com.example.ui.NexoViewModel
 import com.example.ui.components.AutoShrinkSingleLineText
 import com.example.ui.components.BarChartDatum
 import com.example.ui.components.DonutSegment
-import com.example.ui.components.ClearTextButton
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.KpiCard
 import com.example.ui.components.NativeBarChart
 import com.example.ui.components.NativeDonutBreakdownCard
 import com.example.ui.components.NexoLogoImage
 import com.example.ui.components.StatusPill
+import com.example.ui.components.StoreSelectorChips
+import com.example.ui.components.UserAvatar
 import androidx.compose.ui.unit.sp
-import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalNexoColors
+import kotlinx.coroutines.delay
 
 private data class RecentOperationItem(
   val title: String,
@@ -142,13 +145,20 @@ fun DashboardScreen(
   onNavigateToSales: () -> Unit = {},
   onNavigateToExpenses: () -> Unit = {},
   onNavigateToInventory: () -> Unit = {},
+  onNavigateToStoresSettings: () -> Unit = {},
   onSyncNow: () -> Unit = {},
+  onSelectActiveStore: (Long) -> Unit = {},
   onOpenServerShift: (registerId: Long, openingCashCents: Long, notes: String, onDone: () -> Unit) -> Unit = { _, cash, n, cb ->
     onOpenShift(cash, n, cb)
   },
+  onOpenGlobalCycle: (notes: String, onDone: () -> Unit) -> Unit = { _, cb -> cb() },
+  onCloseGlobalCycle: (cycleId: Long, notes: String, onDone: () -> Unit) -> Unit = { _, _, cb -> cb() },
   onPostGlobalClose: (countedByRegister: Map<Long, Long>, treasuryCountedCents: Long, notes: String, onDone: () -> Unit) -> Unit = { _, _, _, cb -> cb() },
   onCreateCashRegister: (name: String, location: String, openingFloatCents: Long, onDone: () -> Unit) -> Unit = { _, _, _, cb -> cb() },
   onAuthorizeUserOnRegister: (registerId: Long, userId: Long, onDone: () -> Unit) -> Unit = { _, _, cb -> cb() },
+  printerPaperWidthMm: Int = 58,
+  onPrintTransferTicket: (ServerAssignmentDto) -> Unit = {},
+  onMessage: (String) -> Unit = {},
 ) {
   val nexo = LocalNexoColors.current
   val context = LocalContext.current
@@ -167,6 +177,42 @@ fun DashboardScreen(
   var showAlertsDialog by remember { mutableStateOf(false) }
   var showGlobalCloseDialog by remember { mutableStateOf(false) }
   var showCashRegistersDialog by remember { mutableStateOf(false) }
+  var showCycleSummaryDialog by remember { mutableStateOf<ServerGlobalCycleSummaryDto?>(null) }
+  var ownerScopeStoreId by remember(state.isServerMode, state.isOwner, state.stores) {
+    mutableStateOf<Long?>(null)
+  }
+  var selectedTransferForReceipt by remember { mutableStateOf<ServerAssignmentDto?>(null) }
+
+  val visibleStores = remember(state.stores, state.isSeller, state.assignedStoreIds) {
+    val active = state.stores.filter { it.isActive }
+    if (state.isSeller && state.assignedStoreIds.isNotEmpty()) {
+      active.filter { it.id in state.assignedStoreIds }
+    } else {
+      active
+    }
+  }
+
+  val graceEndMs = state.currentStoreShift?.graceEndsAt ?: state.currentCycle?.graceEndsAt
+  var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+  LaunchedEffect(graceEndMs) {
+    if (graceEndMs != null && graceEndMs > System.currentTimeMillis()) {
+      while (true) {
+        nowMs = System.currentTimeMillis()
+        if (nowMs >= graceEndMs) break
+        delay(1_000L)
+      }
+    }
+  }
+  val graceCountdownText = remember(graceEndMs, nowMs) {
+    if (graceEndMs == null) null
+    else {
+      val remSec = ((graceEndMs - nowMs) / 1_000L).coerceAtLeast(0L)
+      val min = remSec / 60L
+      val sec = remSec % 60L
+      String.format("%02d:%02d", min, sec)
+    }
+  }
+
   var notifPermissionTick by remember { mutableStateOf(0) }
   val notifPermissionLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestPermission(),
@@ -179,14 +225,45 @@ fun DashboardScreen(
 
   val (fromMs, toMs) = remember(period) { Formatters.rangeForPeriod(period) }
 
-  val periodSales = remember(state.sales, fromMs, toMs) {
-    state.sales.filter { it.sale.timestamp in fromMs..toMs }
+  val effectiveScopeStoreId = if (state.isServerMode && state.isOwner) ownerScopeStoreId else null
+  val activeScopeStore = remember(effectiveScopeStoreId, visibleStores) {
+    effectiveScopeStoreId?.let { id -> visibleStores.firstOrNull { it.id == id } }
   }
-  val periodPurchases = remember(state.purchases, fromMs, toMs) {
-    state.purchases.filter { it.purchase.purchaseDate in fromMs..toMs }
+  val serverSaleById = remember(state.serverSales) { state.serverSales.associateBy { it.id } }
+  val serverSaleByReceipt = remember(state.serverSales) { state.serverSales.associateBy { it.receiptNumber } }
+  val serverExpenseById = remember(state.serverExpenses) { state.serverExpenses.associateBy { it.id } }
+
+  val scopedSalesAll = remember(state.sales, serverSaleById, serverSaleByReceipt, effectiveScopeStoreId) {
+    if (effectiveScopeStoreId == null) state.sales
+    else state.sales.filter { s ->
+      (serverSaleById[s.sale.id] ?: serverSaleByReceipt[s.sale.receiptNumber])?.storeId == effectiveScopeStoreId
+    }
   }
-  val periodExpenses = remember(state.expenses, fromMs, toMs) {
-    state.expenses.filter { it.expenseDate in fromMs..toMs }
+  val scopedExpensesAll = remember(state.expenses, serverExpenseById, effectiveScopeStoreId) {
+    if (effectiveScopeStoreId == null) state.expenses
+    else state.expenses.filter { e -> serverExpenseById[e.id]?.storeId == effectiveScopeStoreId }
+  }
+  val scopedPurchasesAll = remember(state.purchases, effectiveScopeStoreId) {
+    if (effectiveScopeStoreId == null) state.purchases else emptyList()
+  }
+  val scopedProducts = remember(state.products, state.storeInventoryByStoreId, effectiveScopeStoreId) {
+    if (effectiveScopeStoreId == null) {
+      state.products
+    } else {
+      val qtyMap = state.storeInventoryByStoreId[effectiveScopeStoreId].orEmpty()
+      val byId = state.products.associateBy { it.id }
+      qtyMap.mapNotNull { (pid, qty) -> byId[pid]?.copy(stock = qty) }
+    }
+  }
+
+  val periodSales = remember(scopedSalesAll, fromMs, toMs) {
+    scopedSalesAll.filter { it.sale.timestamp in fromMs..toMs }
+  }
+  val periodPurchases = remember(scopedPurchasesAll, fromMs, toMs) {
+    scopedPurchasesAll.filter { it.purchase.purchaseDate in fromMs..toMs }
+  }
+  val periodExpenses = remember(scopedExpensesAll, fromMs, toMs) {
+    scopedExpensesAll.filter { it.expenseDate in fromMs..toMs }
   }
 
   val salesTotal = remember(periodSales) { periodSales.sumOf { it.sale.netTotalCents } }
@@ -194,18 +271,50 @@ fun DashboardScreen(
   val purchasesTotal = remember(periodPurchases) { periodPurchases.sumOf { it.purchase.totalCents } }
   val expensesTotal = remember(periodExpenses) { periodExpenses.sumOf { it.amountCents } }
   val estimatedProfit = grossProfit - expensesTotal
-  val availableCash = state.cashSummary.availableBalanceCents
-  val physicalCash = state.cashSummary.physicalCashBalanceCents
-  val digitalAndBank = state.cashSummary.digitalAndBankBalanceCents
-  val accountsPayableAll = remember(state.purchases) {
-    state.purchases.filter { !it.purchase.isPaid }.sumOf { it.purchase.totalCents }
+
+  val scopedCashMetrics = remember(
+    effectiveScopeStoreId,
+    state.cashSummary,
+    scopedSalesAll,
+    scopedExpensesAll,
+    state.pendingClosings,
+    state.currentCycle,
+    activeScopeStore,
+  ) {
+    if (effectiveScopeStoreId == null) {
+      Triple(
+        state.cashSummary.availableBalanceCents,
+        state.cashSummary.physicalCashBalanceCents,
+        state.cashSummary.digitalAndBankBalanceCents,
+      )
+    } else {
+      val storeAllCashSales = scopedSalesAll.filter { it.sale.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.sale.netTotalCents }
+      val storeAllBankSales = scopedSalesAll.filter {
+        it.sale.paymentMethod == PaymentMethod.TRANSFER.label || it.sale.paymentMethod == PaymentMethod.TRANSFERMOVIL.label
+      }.sumOf { it.sale.netTotalCents }
+      val storeAllCardSales = scopedSalesAll.filter { it.sale.paymentMethod == PaymentMethod.CARD.label }.sumOf { it.sale.netTotalCents }
+      val storeCashExp = scopedExpensesAll.filter { it.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.amountCents }
+      val storeBankExp = scopedExpensesAll.filter { it.paymentMethod != PaymentMethod.CASH.label }.sumOf { it.amountCents }
+      val allShifts = (state.pendingClosings?.shifts.orEmpty() + state.currentCycle?.storeShifts.orEmpty()).distinctBy { it.id }
+      val storeOpening = allShifts.filter { it.storeId == effectiveScopeStoreId }.maxByOrNull { it.openedAt }?.openingCashCents ?: 0L
+      val phys = storeOpening + storeAllCashSales - storeCashExp
+      val bank = storeAllBankSales - storeBankExp
+      val avail = activeScopeStore?.currentBalanceCents?.takeIf { it != 0L } ?: (phys + bank + storeAllCardSales)
+      Triple(avail, phys, bank)
+    }
+  }
+  val availableCash = scopedCashMetrics.first
+  val physicalCash = scopedCashMetrics.second
+  val digitalAndBank = scopedCashMetrics.third
+  val accountsPayableAll = remember(scopedPurchasesAll) {
+    scopedPurchasesAll.filter { !it.purchase.isPaid }.sumOf { it.purchase.totalCents }
   }
 
-  val productSnapshot = remember(state.products) {
+  val productSnapshot = remember(scopedProducts) {
     val outOfStock = mutableListOf<com.example.data.local.ProductEntity>()
     val lowStockOnly = mutableListOf<com.example.data.local.ProductEntity>()
     var costTotal = 0L
-    for (p in state.products) {
+    for (p in scopedProducts) {
       costTotal += (p.stock.coerceAtLeast(0.0) * p.costPriceCents.toDouble()).toLong()
       if (p.stock <= 0.0) {
         outOfStock += p
@@ -237,16 +346,21 @@ fun DashboardScreen(
   val visibleShiftAlerts = remember(shiftAlerts, alertPrefs.dismissedShiftAlertIds) {
     shiftAlerts.filter { it.shiftId !in alertPrefs.dismissedShiftAlertIds }
   }
+  val serverLowStockAlerts = remember(state.lowStockAlerts, state.isServerMode, state.isOwner, state.isWarehouse) {
+    if (state.isServerMode && (state.isOwner || state.isWarehouse)) state.lowStockAlerts else emptyList()
+  }
   val showOutAlertCard = visibleOutProducts.isNotEmpty()
   val showLowAlertCard = visibleLowProducts.isNotEmpty()
   val visibleAlertCount = (if (showOutAlertCard) 1 else 0) +
     (if (showLowAlertCard) 1 else 0) +
-    visibleShiftAlerts.size
+    visibleShiftAlerts.size +
+    serverLowStockAlerts.size
   val unreadAlertCount = (
     if (showOutAlertCard && visibleOutProducts.any { it.id !in alertPrefs.seenOutOfStockIds }) 1 else 0
     ) + (
     if (showLowAlertCard && visibleLowProducts.any { it.id !in alertPrefs.seenLowStockAlertIds }) 1 else 0
-    ) + visibleShiftAlerts.count { it.shiftId !in alertPrefs.seenShiftAlertIds }
+    ) + visibleShiftAlerts.count { it.shiftId !in alertPrefs.seenShiftAlertIds } +
+    if (serverLowStockAlerts.isNotEmpty()) 1 else 0
 
   val expensePalette = listOf(
     nexo.loss,
@@ -273,9 +387,9 @@ fun DashboardScreen(
       }
   }
 
-  val recentOps = remember(state.sales, state.purchases, state.expenses, sym, df) {
+  val recentOps = remember(scopedSalesAll, scopedPurchasesAll, scopedExpensesAll, sym, df) {
     val ops = mutableListOf<RecentOperationItem>()
-    state.sales.take(6).forEach { s ->
+    scopedSalesAll.take(6).forEach { s ->
       val retTag = when {
         s.sale.isFullyReturned -> " • Devuelta"
         s.sale.hasReturns -> " • Dev. parcial"
@@ -291,7 +405,7 @@ fun DashboardScreen(
         )
       )
     }
-    state.purchases.take(5).forEach { p ->
+    scopedPurchasesAll.take(5).forEach { p ->
       ops.add(
         RecentOperationItem(
           title = "Compra ${p.purchase.invoiceNumber}",
@@ -302,7 +416,7 @@ fun DashboardScreen(
         )
       )
     }
-    state.expenses.take(5).forEach { e ->
+    scopedExpensesAll.take(5).forEach { e ->
       ops.add(
         RecentOperationItem(
           title = "Gasto: ${e.concept}",
@@ -447,8 +561,16 @@ fun DashboardScreen(
             Row(
               modifier = Modifier.fillMaxWidth(),
               verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+              if (state.isServerMode) {
+                UserAvatar(
+                  avatarUrl = state.currentAvatarUrl,
+                  serverBaseUrl = state.serverBaseUrl,
+                  displayName = activeDisplayName,
+                  size = 36.dp,
+                )
+              }
               Text(
                 text = "Usuario: $userDisplay • ${config.currencyCode}",
                 style = MaterialTheme.typography.bodySmall,
@@ -467,6 +589,16 @@ fun DashboardScreen(
           }
 
         }
+      }
+    }
+
+    if (state.isServerMode && state.isSeller && visibleStores.size > 1) {
+      item {
+        StoreSelectorChips(
+          stores = visibleStores,
+          activeStoreId = state.activeStore?.id ?: state.activeStoreId,
+          onSelectStore = onSelectActiveStore,
+        )
       }
     }
 
@@ -561,76 +693,136 @@ fun DashboardScreen(
     }
 
     // Compact Work Shift Card directly below top header
-    item {
-      Card(
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
-        modifier = Modifier.testTag("dashboard_shift_card"),
-      ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text("Turno de trabajo", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            StatusPill(
-              text = if (activeShift != null) "Abierto" else "Cerrado",
-              color = if (activeShift != null) nexo.profit else MaterialTheme.colorScheme.onSurfaceVariant,
-              containerColor = if (activeShift != null) nexo.profitContainer else MaterialTheme.colorScheme.surface,
-            )
-          }
-          if (activeShift != null) {
-            val activeRegName = state.cashRegisters.firstOrNull { it.id == state.activeRegisterId }?.name
-            Text(
-              text = buildString {
-                append("Turno #${activeShift.id}")
-                if (!activeRegName.isNullOrBlank()) append(" • $activeRegName")
-                append(" • ${Formatters.formatDateTime(activeShift.openedAt, df)}")
-                if (!state.isSeller) append(" • Fondo: ${Formatters.formatMoney(activeShift.openingCashCents, sym)}")
-              },
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            val canCloseHere = if (state.isServerMode) state.canCloseSelfShift else !state.isSeller
-            if (canCloseHere) {
-              Button(
-                onClick = onCloseShiftRequested,
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("dashboard_close_shift_button"),
-              ) { Text("Cerrar turno", maxLines = 2, textAlign = TextAlign.Center) }
+    if (!state.isServerMode || !state.isAccountant) {
+      item {
+        val srvShift = if (state.isServerMode) state.currentStoreShift else null
+        val isOpenHere = if (state.isServerMode) {
+          srvShift != null && srvShift.status.uppercase() in setOf("OPEN", "CLOSING_GRACE")
+        } else {
+          activeShift != null
+        }
+        val pillLabel = when {
+          state.isServerMode && srvShift != null -> ServerUiLabels.shiftStatusSpanish(srvShift.status)
+          activeShift != null -> "Abierto"
+          else -> "Cerrado"
+        }
+        val pillBg = when {
+          state.isServerMode && srvShift?.status.equals("CLOSING_GRACE", ignoreCase = true) -> nexo.warningContainer
+          isOpenHere -> nexo.profitContainer
+          else -> MaterialTheme.colorScheme.surface
+        }
+        val pillFg = when {
+          state.isServerMode && srvShift?.status.equals("CLOSING_GRACE", ignoreCase = true) -> nexo.warning
+          isOpenHere -> nexo.profit
+          else -> MaterialTheme.colorScheme.onSurfaceVariant
+        }
+
+        Card(
+          shape = MaterialTheme.shapes.medium,
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+          modifier = Modifier.testTag("dashboard_shift_card"),
+        ) {
+          Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = if (state.isServerMode) "Turno de tienda" else "Turno de trabajo",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+              )
+              StatusPill(text = pillLabel, color = pillFg, containerColor = pillBg)
             }
-          } else {
-            Text(
-              text = "Abre un turno para registrar ventas y gastos.",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            val canOpenHere = if (state.isServerMode) (state.canSell || state.canOperateCash) else true
-            val hasClosedHistory = !state.isSeller && workShifts.any { it.closedAt != null }
-            if (canOpenHere || hasClosedHistory) {
-              FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                maxItemsInEachRow = 2,
-              ) {
-                if (canOpenHere) {
-                  Button(
-                    onClick = { showOpenShift = true },
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    modifier = Modifier.weight(1f).widthIn(min = 132.dp).heightIn(min = 48.dp).testTag("dashboard_open_shift_button"),
-                  ) { Text("Abrir turno", maxLines = 2, textAlign = TextAlign.Center) }
+            if (state.isServerMode && srvShift != null) {
+              val storeName = srvShift.storeName.ifBlank { state.activeStore?.name ?: "Tienda #${srvShift.storeId}" }
+              Text(
+                text = buildString {
+                  append("$storeName • Turno #${srvShift.id}")
+                  if (srvShift.openedAt > 0L) append(" • ${Formatters.formatDateTime(srvShift.openedAt, df)}")
+                  if (!state.isSeller) append(" • Fondo: ${Formatters.formatMoney(srvShift.openingCashCents, sym)}")
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              if (srvShift.status.equals("CLOSING_GRACE", ignoreCase = true)) {
+                Surface(
+                  color = nexo.warningContainer,
+                  shape = RoundedCornerShape(10.dp),
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Text(
+                    text = "Cierre global en curso (${graceCountdownText ?: "5:00"}): finaliza las ventas abiertas en carritos.",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = nexo.warning,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                  )
                 }
-                if (hasClosedHistory) {
-                  OutlinedButton(
-                    onClick = onCloseShiftRequested,
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    modifier = Modifier.weight(1f).widthIn(min = 132.dp).heightIn(min = 48.dp).testTag("dashboard_shift_history_button"),
-                  ) { Text("Historial", maxLines = 2, textAlign = TextAlign.Center) }
+              }
+              if (state.canCloseSelfShift && srvShift.status.uppercase() in setOf("OPEN", "CLOSING_GRACE")) {
+                Button(
+                  onClick = onCloseShiftRequested,
+                  shape = RoundedCornerShape(12.dp),
+                  contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                  modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("dashboard_close_shift_button"),
+                ) { Text("Cerrar turno de tienda", maxLines = 2, textAlign = TextAlign.Center) }
+              }
+            } else if (!state.isServerMode && activeShift != null) {
+              Text(
+                text = buildString {
+                  append("Turno #${activeShift.id}")
+                  append(" • ${Formatters.formatDateTime(activeShift.openedAt, df)}")
+                  if (!state.isSeller) append(" • Fondo: ${Formatters.formatMoney(activeShift.openingCashCents, sym)}")
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              if (!state.isSeller) {
+                Button(
+                  onClick = onCloseShiftRequested,
+                  shape = RoundedCornerShape(12.dp),
+                  contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                  modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("dashboard_close_shift_button"),
+                ) { Text("Cerrar turno", maxLines = 2, textAlign = TextAlign.Center) }
+              }
+            } else {
+              val cycleReady = !state.isServerMode || state.currentCycle?.status.equals("OPEN", ignoreCase = true)
+              Text(
+                text = when {
+                  state.isServerMode && !cycleReady -> "El dueño debe abrir el turno global antes de abrir una tienda."
+                  state.isServerMode -> "Abre el turno de tu tienda para comenzar a vender o relevar al vendedor anterior."
+                  else -> "Abre un turno para registrar ventas y gastos."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              val canOpenHere = if (state.isServerMode) (state.canSell || state.canOperateCash) && cycleReady else true
+              val hasClosedHistory = !state.isServerMode && !state.isSeller && workShifts.any { it.closedAt != null }
+              if (canOpenHere || hasClosedHistory) {
+                FlowRow(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  verticalArrangement = Arrangement.spacedBy(8.dp),
+                  maxItemsInEachRow = 2,
+                ) {
+                  if (canOpenHere) {
+                    Button(
+                      onClick = { showOpenShift = true },
+                      shape = RoundedCornerShape(12.dp),
+                      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                      modifier = Modifier.weight(1f).widthIn(min = 132.dp).heightIn(min = 48.dp).testTag("dashboard_open_shift_button"),
+                    ) { Text(if (state.isServerMode) "Abrir turno tienda" else "Abrir turno", maxLines = 2, textAlign = TextAlign.Center) }
+                  }
+                  if (hasClosedHistory) {
+                    OutlinedButton(
+                      onClick = onCloseShiftRequested,
+                      shape = RoundedCornerShape(12.dp),
+                      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                      modifier = Modifier.weight(1f).widthIn(min = 132.dp).heightIn(min = 48.dp).testTag("dashboard_shift_history_button"),
+                    ) { Text("Historial", maxLines = 2, textAlign = TextAlign.Center) }
+                  }
                 }
               }
             }
@@ -639,13 +831,17 @@ fun DashboardScreen(
       }
     }
 
-    if (state.isServerMode && state.canCloseGlobal) {
+    if (state.isServerMode && state.isOwner) {
+      val cycle = state.currentCycle
+      val pendingCount = state.pendingClosings?.shifts?.count {
+        it.status.uppercase() in setOf("WAITING_COUNT", "CLOSING_GRACE", "OPEN")
+      } ?: 0
       item {
         Card(
           shape = MaterialTheme.shapes.medium,
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
           border = BorderStroke(1.dp, nexo.cardBorder),
-          modifier = Modifier.fillMaxWidth().testTag("dashboard_cash_registers_card"),
+          modifier = Modifier.fillMaxWidth().testTag("dashboard_global_cycle_card"),
         ) {
           Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -653,35 +849,45 @@ fun DashboardScreen(
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              Text("Cajas registradoras y cierre global", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-              StatusPill(
-                text = "${state.cashRegisters.size} caja(s)",
-                color = nexo.mediumBlue,
-                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-              )
+              Text("Turno Global y Tiendas", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+              val (cycLabel, cycColor, cycBg) = when (cycle?.status?.uppercase()) {
+                "OPEN" -> Triple("Global abierto", nexo.profit, nexo.profitContainer)
+                "CLOSING" -> Triple("Cerrando (${graceCountdownText ?: "5:00"})", nexo.warning, nexo.warningContainer)
+                else -> Triple("Cerrado", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceVariant)
+              }
+              StatusPill(text = cycLabel, color = cycColor, containerColor = cycBg)
             }
-            if (state.cashRegisters.isEmpty()) {
+            if (state.stores.isEmpty()) {
               Text(
-                text = "Crea al menos una caja registradora y autoriza a tus vendedores/cajeros para abrir turno.",
+                text = "Crea al menos una tienda en Configuración para asignar vendedores y abrir turnos.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
             } else {
-              state.cashRegisters.take(4).forEach { reg ->
+              state.stores.filter { it.isActive }.take(5).forEach { st ->
                 Row(
                   modifier = Modifier.fillMaxWidth(),
                   horizontalArrangement = Arrangement.SpaceBetween,
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      text = st.name,
+                      style = MaterialTheme.typography.bodySmall,
+                      fontWeight = FontWeight.SemiBold,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!st.openShiftStatus.isNullOrBlank()) {
+                      Text(
+                        text = ServerUiLabels.shiftStatusSpanish(st.openShiftStatus),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = nexo.mediumBlue,
+                      )
+                    }
+                  }
                   Text(
-                    text = if (reg.location.isNotBlank()) "${reg.name} (${reg.location})" else reg.name,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                  Text(
-                    text = Formatters.formatMoney(reg.currentBalanceCents, sym),
+                    text = Formatters.formatMoney(st.currentBalanceCents, sym),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = nexo.profit,
@@ -689,33 +895,107 @@ fun DashboardScreen(
                 }
               }
             }
-            FlowRow(
+            Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
-              verticalArrangement = Arrangement.spacedBy(8.dp),
-              maxItemsInEachRow = 2,
             ) {
+              when {
+                cycle == null || cycle.status.equals("CLOSED", ignoreCase = true) -> {
+                  Button(
+                    onClick = { onOpenGlobalCycle("") {} },
+                    enabled = state.stores.any { it.isActive },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_open_global_cycle_button"),
+                  ) { Text("Abrir turno global", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                  OutlinedButton(
+                    onClick = onNavigateToStoresSettings,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("dashboard_manage_stores_button"),
+                  ) { Text("Tiendas") }
+                }
+                cycle.status.equals("OPEN", ignoreCase = true) -> {
+                  Button(
+                    onClick = { showGlobalCloseDialog = true },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_global_close_button"),
+                  ) { Text("Cerrar jornada (5 min)", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                  if (pendingCount > 0) {
+                    OutlinedButton(
+                      onClick = onCloseShiftRequested,
+                      shape = RoundedCornerShape(12.dp),
+                      modifier = Modifier.heightIn(min = 48.dp).testTag("dashboard_pending_counts_button"),
+                    ) { Text("Conteos ($pendingCount)") }
+                  }
+                }
+                else -> {
+                  Button(
+                    onClick = onCloseShiftRequested,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_pending_counts_button"),
+                  ) { Text("Revisar conteos ($pendingCount)") }
+                }
+              }
+            }
+            state.lastClosedCycleSummary?.let { summary ->
               OutlinedButton(
-                onClick = { showCashRegistersDialog = true },
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                modifier = Modifier.weight(1f).widthIn(min = 136.dp).heightIn(min = 48.dp).testTag("dashboard_manage_registers_button"),
-              ) { Text("Cajas y permisos", maxLines = 2, textAlign = TextAlign.Center) }
-              Button(
-                onClick = { showGlobalCloseDialog = true },
-                enabled = state.cashRegisters.isNotEmpty(),
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                modifier = Modifier.weight(1f).widthIn(min = 136.dp).heightIn(min = 48.dp).testTag("dashboard_global_close_button"),
-              ) { Text("Cierre global", maxLines = 2, textAlign = TextAlign.Center) }
+                onClick = { showCycleSummaryDialog = summary },
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("dashboard_last_cycle_summary_button"),
+              ) { Text("Ver cuadre consolidado del último cierre") }
             }
           }
         }
       }
     }
 
-    if (!state.canReadAllReports) {
-      val shiftSalesCount = activeShift?.let { sh -> state.sales.count { it.sale.shiftId == sh.id } } ?: 0
+    if (state.isServerMode && state.isAccountant) {
+      val pendingList = state.pendingClosings?.shifts.orEmpty()
+      val waitingCount = pendingList.count { it.status.equals("WAITING_COUNT", ignoreCase = true) }
+      item {
+        Card(
+          shape = MaterialTheme.shapes.medium,
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          border = BorderStroke(1.dp, nexo.cardBorder),
+          modifier = Modifier.fillMaxWidth().testTag("accountant_home_card"),
+        ) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text("Auditoría y Conteos Físicos", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+              StatusPill(
+                text = "$waitingCount por contar",
+                color = if (waitingCount > 0) nexo.warning else nexo.profit,
+                containerColor = if (waitingCount > 0) nexo.warningContainer else nexo.profitContainer,
+              )
+            }
+            Text(
+              text = if (pendingList.isEmpty()) {
+                "No hay tiendas abiertas o esperando conteo en este momento."
+              } else {
+                "Hay ${pendingList.size} tienda(s) activas/pendientes en el turno global. Verifica efectivo, transferencias y mercancía física."
+              },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(
+              onClick = onCloseShiftRequested,
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("accountant_go_counts_button"),
+            ) {
+              Text("Ir a Conteos")
+            }
+          }
+        }
+      }
+    } else if (!state.canReadAllReports) {
+      val shiftSalesCount = if (state.isServerMode) {
+        state.currentStoreShift?.salesCount ?: 0
+      } else {
+        activeShift?.let { sh -> state.sales.count { it.sale.shiftId == sh.id } } ?: 0
+      }
       val shiftExpensesCount = activeShift?.let { sh -> state.expenses.count { it.shiftId == sh.id } } ?: 0
       item {
         Card(
@@ -726,22 +1006,24 @@ fun DashboardScreen(
         ) {
           Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
-              text = if (state.canSell) "Operaciones del turno" else "Operaciones de almacén y caja",
+              text = if (state.canSell) "Operaciones del turno" else "Operaciones de almacén",
               style = MaterialTheme.typography.titleMedium,
             )
             if (state.canSell) {
               Text(
-                text = if (activeShift != null) {
+                text = if (state.isServerMode && state.currentStoreShift != null) {
+                  "${state.currentStoreShift.salesCount} ventas registradas en ${state.currentStoreShift.storeName}."
+                } else if (!state.isServerMode && activeShift != null) {
                   "$shiftSalesCount ventas y $shiftExpensesCount gastos registrados en el turno actual."
                 } else {
-                  "Abre un turno arriba para comenzar a vender o registrar gastos."
+                  "Abre el turno de tu tienda arriba para comenzar a vender o registrar gastos."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
             } else {
               Text(
-                text = "Gestiona existencias de almacén general, entradas de mercancía y asignaciones a vendedores.",
+                text = "Gestiona el Almacén General, entradas de mercancía, transferencias entre tiendas y mermas.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
@@ -792,7 +1074,148 @@ fun DashboardScreen(
           }
         }
       }
+      if (state.isServerMode && state.isSeller) {
+        item {
+          val myStoreIds = remember(visibleStores, state.activeStore) {
+            buildSet {
+              state.activeStore?.id?.let(::add)
+              visibleStores.forEach { add(it.id) }
+            }
+          }
+          val sellerTransfers = remember(state.serverAssignments, state.currentUserId, myStoreIds) {
+            state.serverAssignments.filter { a ->
+              a.sellerUserId == state.currentUserId || (a.toStoreId != null && a.toStoreId in myStoreIds)
+            }.take(8)
+          }
+          Card(
+            shape = MaterialTheme.shapes.medium,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, nexo.cardBorder),
+            modifier = Modifier.fillMaxWidth().testTag("seller_transfers_card"),
+          ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                  Icon(Icons.Outlined.SwapHoriz, contentDescription = null, tint = nexo.mediumBlue, modifier = Modifier.size(18.dp))
+                  Text("Transferencias recibidas", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                }
+                StatusPill(
+                  text = "${sellerTransfers.size}",
+                  color = nexo.mediumBlue,
+                  containerColor = Color(0xFFDBEAFE),
+                )
+              }
+              if (sellerTransfers.isEmpty()) {
+                Text(
+                  text = "Aún no hay traslados de mercancía registrados para tu tienda.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              } else {
+                sellerTransfers.forEach { tr ->
+                  val totalQty = tr.items.sumOf { it.quantity }
+                  val fromName = if (tr.fromStoreId == null) "Almacén General"
+                  else state.stores.firstOrNull { it.id == tr.fromStoreId }?.name ?: "Tienda #${tr.fromStoreId}"
+                  val toName = tr.toStoreId?.let { tid -> state.stores.firstOrNull { it.id == tid }?.name } ?: tr.sellerUsername ?: "Tienda"
+                  Card(
+                    onClick = { selectedTransferForReceipt = tr },
+                    shape = MaterialTheme.shapes.small,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+                  ) {
+                    Row(
+                      modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                          text = "#${tr.id} • $fromName → $toName",
+                          style = MaterialTheme.typography.labelMedium,
+                          fontWeight = FontWeight.SemiBold,
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                          text = "${tr.items.size} prod. • ${Formatters.formatQuantity(totalQty)} u. • ${Formatters.formatDateTime(tr.createdAt, df)}",
+                          style = MaterialTheme.typography.labelSmall,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                      }
+                      IconButton(
+                        onClick = { selectedTransferForReceipt = tr },
+                        modifier = Modifier.size(48.dp).testTag("seller_transfer_ticket_${tr.id}"),
+                      ) {
+                        Icon(Icons.Outlined.Print, contentDescription = "Ver o imprimir ticket de transferencia #${tr.id}", tint = nexo.mediumBlue)
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     } else {
+
+    if (state.isServerMode && state.isOwner && visibleStores.isNotEmpty()) {
+      item {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "Ámbito:",
+              style = MaterialTheme.typography.titleSmall,
+              color = MaterialTheme.colorScheme.onBackground,
+            )
+            FilterChip(
+              selected = ownerScopeStoreId == null,
+              onClick = { ownerScopeStoreId = null },
+              label = { Text("Global (Todas)") },
+              colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = nexo.navy,
+                selectedLabelColor = Color.White,
+              ),
+              modifier = Modifier.testTag("dashboard_owner_scope_global"),
+            )
+            visibleStores.forEach { st ->
+              FilterChip(
+                selected = ownerScopeStoreId == st.id,
+                onClick = { ownerScopeStoreId = st.id },
+                label = { Text(st.name, maxLines = 1) },
+                colors = FilterChipDefaults.filterChipColors(
+                  selectedContainerColor = nexo.navy,
+                  selectedLabelColor = Color.White,
+                ),
+                modifier = Modifier.testTag("dashboard_owner_scope_store_${st.id}"),
+              )
+            }
+          }
+          activeScopeStore?.let { st ->
+            OutlinedButton(
+              onClick = {
+                onSelectActiveStore(st.id)
+                onNavigateToSales()
+              },
+              shape = RoundedCornerShape(10.dp),
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("dashboard_sell_in_scoped_store"),
+            ) {
+              Icon(Icons.Outlined.PointOfSale, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(8.dp))
+              Text("Ir a vender en ${st.name}")
+            }
+          }
+        }
+      }
+    }
 
     // Period Filter Chips
     item {
@@ -872,9 +1295,9 @@ fun DashboardScreen(
             modifier = Modifier.weight(1f).testTag("dashboard_cash_kpi"),
           )
           KpiCard(
-            title = "Productos (${state.products.size})",
+            title = if (activeScopeStore == null) "Productos (${scopedProducts.size})" else "Stock ${activeScopeStore.name} (${scopedProducts.size})",
             value = Formatters.formatMoney(inventoryCostTotal, sym),
-            subtitle = "Valor en almacén (costo)",
+            subtitle = if (activeScopeStore == null) "Valor en almacén (costo)" else "Valor asignado en tienda",
             icon = Icons.Outlined.Inventory2,
             accentColor = nexo.mediumBlue,
             modifier = Modifier.weight(1f).clickable {
@@ -1044,11 +1467,11 @@ fun DashboardScreen(
   }
 
   if (showOpenShift) {
-    val activeRegisters = remember(state.cashRegisters) { state.cashRegisters.filter { it.isActive } }
-    var selectedRegId by remember(showOpenShift, activeRegisters) {
+    val openableStores = remember(visibleStores) { visibleStores }
+    var selectedStoreId by remember(showOpenShift, openableStores, state.activeStoreId) {
       mutableStateOf(
-        state.activeRegisterId?.takeIf { id -> activeRegisters.any { it.id == id } }
-          ?: activeRegisters.firstOrNull()?.id
+        state.activeStore?.id?.takeIf { id -> openableStores.any { it.id == id } }
+          ?: openableStores.firstOrNull()?.id
       )
     }
     var cashInput by remember(showOpenShift) { mutableStateOf("0") }
@@ -1056,17 +1479,17 @@ fun DashboardScreen(
     var error by remember { mutableStateOf<String?>(null) }
     AlertDialog(
       onDismissRequest = { showOpenShift = false },
-      title = { Text("Abrir turno") },
+      title = { Text(if (state.isServerMode) "Abrir turno de tienda" else "Abrir turno") },
       text = {
         Column(
           modifier = Modifier.verticalScroll(rememberScrollState()),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           if (state.isServerMode) {
-            Text("Caja registradora asignada:", style = MaterialTheme.typography.labelMedium)
-            if (activeRegisters.isEmpty()) {
+            Text("Tienda:", style = MaterialTheme.typography.labelMedium)
+            if (openableStores.isEmpty()) {
               Text(
-                text = "No tienes cajas disponibles. Pide al dueño/administrador crear una caja y autorizar tu usuario.",
+                text = "No tienes tiendas asignadas. Pide al dueño asignarte a una tienda.",
                 style = MaterialTheme.typography.bodySmall,
                 color = nexo.loss,
               )
@@ -1075,11 +1498,11 @@ fun DashboardScreen(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
               ) {
-                activeRegisters.forEach { reg ->
+                openableStores.forEach { st ->
                   FilterChip(
-                    selected = selectedRegId == reg.id,
-                    onClick = { selectedRegId = reg.id; error = null },
-                    label = { Text(reg.name, maxLines = 1) },
+                    selected = selectedStoreId == st.id,
+                    onClick = { selectedStoreId = st.id; error = null },
+                    label = { Text(st.name, maxLines = 1) },
                   )
                 }
               }
@@ -1088,7 +1511,7 @@ fun DashboardScreen(
           OutlinedTextField(
             value = cashInput,
             onValueChange = { cashInput = it; error = null },
-            label = { Text("Efectivo inicial (opcional)") },
+            label = { Text("Fondo de caja inicial (0 si no hay)") },
             prefix = { Text(sym) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             singleLine = true,
@@ -1110,12 +1533,12 @@ fun DashboardScreen(
             val amount = Formatters.parseMoneyToCents(cashInput)
             when {
               amount == null || amount < 0L -> error = "Monto inválido."
-              state.isServerMode && selectedRegId == null -> error = "Selecciona una caja registradora."
-              state.isServerMode -> onOpenServerShift(selectedRegId!!, amount, notesInput) { showOpenShift = false }
+              state.isServerMode && selectedStoreId == null -> error = "Selecciona una tienda."
+              state.isServerMode -> onOpenServerShift(selectedStoreId!!, amount, notesInput) { showOpenShift = false }
               else -> onOpenShift(amount, notesInput) { showOpenShift = false }
             }
           },
-          enabled = !state.isServerMode || activeRegisters.isNotEmpty(),
+          enabled = !state.isServerMode || openableStores.isNotEmpty(),
         ) { Text("Abrir turno") }
       },
       dismissButton = { TextButton(onClick = { showOpenShift = false }) { Text("Cancelar") } },
@@ -1123,79 +1546,99 @@ fun DashboardScreen(
   }
 
   if (showGlobalCloseDialog) {
-    val activeRegs = remember(state.cashRegisters) { state.cashRegisters.filter { it.isActive } }
-    val regInputs = remember(showGlobalCloseDialog, activeRegs) {
-      mutableStateMapOf<Long, String>().apply {
-        activeRegs.forEach { reg -> put(reg.id, Formatters.centsToInputString(reg.currentBalanceCents)) }
-      }
-    }
-    var treasuryInput by remember(showGlobalCloseDialog) { mutableStateOf("0") }
+    val activeCycle = state.currentCycle
     var notesInput by remember(showGlobalCloseDialog) { mutableStateOf("") }
-    var closeError by remember { mutableStateOf<String?>(null) }
-
     AlertDialog(
       onDismissRequest = { showGlobalCloseDialog = false },
-      title = { Text("Cierre global de cajas") },
+      title = { Text("Iniciar cierre global") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            text = "Se notificará a todas las tiendas abiertas que disponen de 5 minutos para cerrar las ventas de sus carritos. Luego el Contador realizará el conteo físico de efectivo, transferencias e inventario.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          OutlinedTextField(
+            value = notesInput,
+            onValueChange = { notesInput = it },
+            label = { Text("Nota de cierre global (opcional)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            if (activeCycle != null) {
+              onCloseGlobalCycle(activeCycle.id, notesInput) { showGlobalCloseDialog = false }
+            } else {
+              onPostGlobalClose(emptyMap(), 0L, notesInput) { showGlobalCloseDialog = false }
+            }
+          },
+        ) { Text("Iniciar cierre (5 min)") }
+      },
+      dismissButton = { TextButton(onClick = { showGlobalCloseDialog = false }) { Text("Cancelar") } },
+    )
+  }
+
+  showCycleSummaryDialog?.let { summary ->
+    AlertDialog(
+      onDismissRequest = { showCycleSummaryDialog = null },
+      title = { Text("Cuadre Global #${summary.cycleId}") },
       text = {
         Column(
           modifier = Modifier.verticalScroll(rememberScrollState()),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+          Text("Ventas totales: ${Formatters.formatMoney(summary.totalSalesCents, sym)}", fontWeight = FontWeight.Bold)
           Text(
-            text = "Verifica el efectivo contado por caja y tesorería general. Al confirmar, las cajas se reinician a 0 para el próximo corte.",
+            text = "Efectivo esperado: ${Formatters.formatMoney(summary.totalCashExpectedCents, sym)} • Contado: ${Formatters.formatMoney(summary.totalCashCountedCents, sym)}",
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
-          activeRegs.forEach { reg ->
-            OutlinedTextField(
-              value = regInputs[reg.id].orEmpty(),
-              onValueChange = { regInputs[reg.id] = it; closeError = null },
-              label = { Text("${reg.name} (sist.: ${Formatters.formatMoney(reg.currentBalanceCents, sym)})") },
-              prefix = { Text(sym) },
-              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-              singleLine = true,
-              modifier = Modifier.fillMaxWidth(),
-            )
+          Text(
+            text = "Diferencia efectivo: ${Formatters.formatMoney(summary.totalCashDifferenceCents, sym, includeSign = true)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = if (summary.totalCashDifferenceCents < 0L) nexo.loss else nexo.profit,
+            fontWeight = FontWeight.SemiBold,
+          )
+          Text(
+            text = "Gastos tiendas: ${Formatters.formatMoney(summary.totalStoreExpensesCents, sym)} • Generales: ${Formatters.formatMoney(summary.totalGeneralExpensesCents, sym)}",
+            style = MaterialTheme.typography.bodySmall,
+          )
+          if (summary.totalShrinkageCents > 0L) {
+            Text("Mermas: ${Formatters.formatMoney(summary.totalShrinkageCents, sym)}", style = MaterialTheme.typography.bodySmall)
           }
-          OutlinedTextField(
-            value = treasuryInput,
-            onValueChange = { treasuryInput = it; closeError = null },
-            label = { Text("Efectivo tesorería / entregas") },
-            prefix = { Text(sym) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
+          Text(
+            text = "Utilidad neta: ${Formatters.formatMoney(summary.totalNetProfitCents, sym)}",
+            style = MaterialTheme.typography.titleSmall,
+            color = if (summary.totalNetProfitCents < 0L) nexo.loss else nexo.profit,
+            fontWeight = FontWeight.Bold,
           )
-          OutlinedTextField(
-            value = notesInput,
-            onValueChange = { notesInput = it },
-            label = { Text("Notas del cierre global (opcional)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          if (closeError != null) {
-            Text(closeError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+          if (summary.stores.isNotEmpty()) {
+            HorizontalDivider()
+            Text("Desglose por tienda:", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            summary.stores.forEach { st ->
+              Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+              ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                  Text("${st.storeName} (${ServerUiLabels.shiftStatusSpanish(st.status)})", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                  Text("Ventas: ${Formatters.formatMoney(st.salesTotalCents, sym)} • Neto: ${Formatters.formatMoney(st.netProfitCents, sym)}", style = MaterialTheme.typography.bodySmall)
+                  if (st.cashDifferenceCents != 0L || st.inventoryDifferenceCents != 0L) {
+                    Text(
+                      text = "Dif. ef.: ${Formatters.formatMoney(st.cashDifferenceCents, sym, includeSign = true)} • Dif. inv.: ${Formatters.formatMoney(st.inventoryDifferenceCents, sym, includeSign = true)}",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = nexo.loss,
+                    )
+                  }
+                }
+              }
+            }
           }
         }
       },
-      confirmButton = {
-        Button(onClick = {
-          val treasuryCents = Formatters.parseMoneyToCents(treasuryInput)
-          val countedMap = mutableMapOf<Long, Long>()
-          var invalid = treasuryCents == null || treasuryCents < 0L
-          activeRegs.forEach { reg ->
-            val cents = Formatters.parseMoneyToCents(regInputs[reg.id].orEmpty())
-            if (cents == null || cents < 0L) invalid = true
-            else countedMap[reg.id] = cents
-          }
-          if (invalid) {
-            closeError = "Verifica los importes contados."
-          } else {
-            onPostGlobalClose(countedMap, treasuryCents!!, notesInput) { showGlobalCloseDialog = false }
-          }
-        }) { Text("Confirmar cierre global") }
-      },
-      dismissButton = { TextButton(onClick = { showGlobalCloseDialog = false }) { Text("Cancelar") } },
+      confirmButton = { TextButton(onClick = { showCycleSummaryDialog = null }) { Text("Cerrar") } },
     )
   }
 
@@ -1459,6 +1902,29 @@ fun DashboardScreen(
               }
             }
           }
+          serverLowStockAlerts.forEach { al ->
+            Card(
+              onClick = {
+                showAlertsDialog = false
+                onNavigateToLowStock()
+              },
+              colors = CardDefaults.cardColors(containerColor = nexo.warningContainer),
+              border = BorderStroke(1.dp, nexo.warning.copy(alpha = 0.45f)),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                  text = "Stock bajo en ${al.storeName}: ${al.name}",
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.Bold,
+                )
+                Text(
+                  text = "Cód: ${al.code} • Actual: ${Formatters.formatQuantity(al.quantity)} (mín. ${Formatters.formatQuantity(al.minStock)})",
+                  style = MaterialTheme.typography.bodySmall,
+                )
+              }
+            }
+          }
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasSysNotifPerm) {
             Card(
               colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)),
@@ -1502,6 +1968,20 @@ fun DashboardScreen(
       confirmButton = {
         TextButton(onClick = { showAlertsDialog = false }) { Text("Cerrar") }
       },
+    )
+  }
+
+  selectedTransferForReceipt?.let { tr ->
+    TransferReceiptDialog(
+      assignment = tr,
+      config = config,
+      products = state.products,
+      stores = state.stores,
+      printerPaperWidthMm = printerPaperWidthMm,
+      isBusy = state.isSyncing,
+      onDismiss = { selectedTransferForReceipt = null },
+      onPrintTicket = onPrintTransferTicket,
+      onMessage = onMessage,
     )
   }
 

@@ -1,9 +1,20 @@
 package com.example.ui.components
 
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -12,19 +23,23 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -33,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,8 +80,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.request.ImageRequest
 import com.example.R
+import com.example.data.remote.ServerStoreDto
 import com.example.ui.theme.LocalNexoColors
 import kotlin.math.abs
 
@@ -583,5 +605,203 @@ fun ClearTextButton(
         tint = MaterialTheme.colorScheme.onSurfaceVariant,
       )
     }
+  }
+}
+
+@Composable
+fun UserAvatar(
+  avatarUrl: String?,
+  serverBaseUrl: String,
+  displayName: String,
+  size: Dp = 40.dp,
+  modifier: Modifier = Modifier,
+) {
+  val context = LocalContext.current
+  val pxSize = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(80) }
+  val resolvedUrl = remember(avatarUrl, serverBaseUrl) {
+    val clean = avatarUrl?.trim().orEmpty()
+    when {
+      clean.isEmpty() || clean == "null" -> null
+      clean.startsWith("http://", ignoreCase = true) ||
+        clean.startsWith("https://", ignoreCase = true) -> clean
+      serverBaseUrl.isBlank() -> null
+      else -> "${serverBaseUrl.trimEnd('/')}/${clean.trimStart('/')}"
+    }
+  }
+  val initials = remember(displayName) {
+    displayName.trim()
+      .split(Regex("\\s+"))
+      .filter { it.isNotEmpty() }
+      .take(2)
+      .joinToString("") { it.first().uppercaseChar().toString() }
+      .ifEmpty { "U" }
+  }
+  val request = remember(resolvedUrl, pxSize, context) {
+    resolvedUrl?.let {
+      ImageRequest.Builder(context)
+        .data(it)
+        .size(pxSize)
+        .crossfade(false)
+        .build()
+    }
+  }
+  Box(
+    modifier = modifier
+      .size(size)
+      .clip(CircleShape)
+      .background(MaterialTheme.colorScheme.primaryContainer),
+    contentAlignment = Alignment.Center,
+  ) {
+    Text(
+      text = initials,
+      style = MaterialTheme.typography.labelLarge,
+      fontWeight = FontWeight.Bold,
+      color = MaterialTheme.colorScheme.onPrimaryContainer,
+      maxLines = 1,
+    )
+    if (request != null) {
+      coil.compose.AsyncImage(
+        model = request,
+        contentDescription = "Foto de perfil de $displayName",
+        contentScale = ContentScale.Crop,
+        modifier = Modifier.matchParentSize(),
+      )
+    }
+  }
+}
+
+@Composable
+fun StoreSelectorChips(
+  stores: List<ServerStoreDto>,
+  activeStoreId: Long?,
+  onSelectStore: (Long) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  if (stores.isEmpty()) return
+  Row(
+    modifier = modifier
+      .fillMaxWidth()
+      .horizontalScroll(rememberScrollState()),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    stores.forEach { store ->
+      val selected = store.id == activeStoreId
+      FilterChip(
+        selected = selected,
+        onClick = { onSelectStore(store.id) },
+        leadingIcon = {
+          Icon(
+            Icons.Outlined.Storefront,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+          )
+        },
+        label = {
+          Text(
+            text = store.name,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        },
+        modifier = Modifier
+          .heightIn(min = 48.dp)
+          .testTag("store_chip_${store.id}"),
+      )
+    }
+  }
+}
+
+fun hasBluetoothPrintPermission(context: Context): Boolean {
+  return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+      PackageManager.PERMISSION_GRANTED
+  } else {
+    true
+  }
+}
+
+fun bluetoothPrintPermissions(): Array<String> {
+  return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    arrayOf(
+      Manifest.permission.BLUETOOTH_CONNECT,
+      Manifest.permission.BLUETOOTH_SCAN,
+    )
+  } else {
+    emptyArray()
+  }
+}
+
+fun openAppPermissionSettings(context: Context) {
+  val intent = Intent(
+    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+    Uri.fromParts("package", context.packageName, null),
+  ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+  runCatching { context.startActivity(intent) }
+}
+
+class BluetoothPrintController(
+  val hasPermission: Boolean,
+  val requestOrRun: (action: () -> Unit) -> Unit,
+  val openSettings: () -> Unit,
+)
+
+@Composable
+fun rememberBluetoothPrintController(
+  onPermissionDenied: (permanentlyDenied: Boolean) -> Unit = {},
+): BluetoothPrintController {
+  val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
+  var hasPermission by remember { mutableStateOf(hasBluetoothPrintPermission(context)) }
+  var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+  DisposableEffect(lifecycleOwner, context) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        hasPermission = hasBluetoothPrintPermission(context)
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  val launcher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestMultiplePermissions(),
+  ) { grants ->
+    val granted = hasBluetoothPrintPermission(context) ||
+      (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        grants[Manifest.permission.BLUETOOTH_CONNECT] == true)
+    hasPermission = granted
+    val action = pendingAction
+    pendingAction = null
+    if (granted) {
+      action?.invoke()
+    } else {
+      val permanentlyDenied = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        (context as? Activity)?.let { act ->
+          !ActivityCompat.shouldShowRequestPermissionRationale(act, Manifest.permission.BLUETOOTH_CONNECT)
+        } ?: false
+      } else {
+        false
+      }
+      onPermissionDenied(permanentlyDenied)
+    }
+  }
+
+  return remember(hasPermission, context) {
+    BluetoothPrintController(
+      hasPermission = hasPermission,
+      requestOrRun = { action ->
+        val current = hasBluetoothPrintPermission(context)
+        hasPermission = current
+        if (current || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+          action()
+        } else {
+          pendingAction = action
+          launcher.launch(bluetoothPrintPermissions())
+        }
+      },
+      openSettings = { openAppPermissionSettings(context) },
+    )
   }
 }

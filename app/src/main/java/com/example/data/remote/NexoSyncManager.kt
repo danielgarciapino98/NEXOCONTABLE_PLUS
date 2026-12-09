@@ -2,6 +2,7 @@ package com.example.data.remote
 
 import com.example.core.ServerUiLabels
 import com.example.data.local.PaymentMethod
+import com.example.data.local.PurchaseWithItems
 import com.example.data.local.ServerPreferences
 import com.example.data.local.ServerSessionConfig
 import com.example.data.repository.NexoRepository
@@ -43,6 +44,9 @@ data class ServerSyncSnapshot(
   val serverRoles: List<ServerRoleDto> = emptyList(),
   val serverPermissions: List<ServerPermissionDto> = emptyList(),
   val serverAssignments: List<ServerAssignmentDto> = emptyList(),
+  val serverSales: List<ServerSaleDto> = emptyList(),
+  val serverExpenses: List<ServerExpenseDto> = emptyList(),
+  val serverPurchases: List<PurchaseWithItems> = emptyList(),
   val serverOverview: ServerOverviewDto? = null,
   val pendingOpsCount: Int = 0,
   val lastSyncError: String? = null,
@@ -116,11 +120,26 @@ class NexoSyncManager(
   private val _serverAssignments = MutableStateFlow<List<ServerAssignmentDto>>(emptyList())
   val serverAssignments: StateFlow<List<ServerAssignmentDto>> = _serverAssignments.asStateFlow()
 
+  private val _serverSales = MutableStateFlow<List<ServerSaleDto>>(emptyList())
+  val serverSales: StateFlow<List<ServerSaleDto>> = _serverSales.asStateFlow()
+
+  private val _serverExpenses = MutableStateFlow<List<ServerExpenseDto>>(emptyList())
+  val serverExpenses: StateFlow<List<ServerExpenseDto>> = _serverExpenses.asStateFlow()
+
+  private val _serverPurchases = MutableStateFlow<List<PurchaseWithItems>>(emptyList())
+  val serverPurchases: StateFlow<List<PurchaseWithItems>> = _serverPurchases.asStateFlow()
+
   private val _serverOverview = MutableStateFlow<ServerOverviewDto?>(null)
   val serverOverview: StateFlow<ServerOverviewDto?> = _serverOverview.asStateFlow()
 
   private val _lastSyncError = MutableStateFlow<String?>(null)
   val lastSyncError: StateFlow<String?> = _lastSyncError.asStateFlow()
+
+  fun recordServerPurchasePreview(purchase: PurchaseWithItems) {
+    _serverPurchases.value = (listOf(purchase) + _serverPurchases.value)
+      .distinctBy { it.purchase.invoiceNumber to it.purchase.purchaseDate }
+      .take(100)
+  }
 
   @Volatile
   private var lastBootstrapPassword: String? = null
@@ -165,6 +184,9 @@ class NexoSyncManager(
     _serverRoles.value = emptyList()
     _serverPermissions.value = emptyList()
     _serverAssignments.value = emptyList()
+    _serverSales.value = emptyList()
+    _serverExpenses.value = emptyList()
+    _serverPurchases.value = emptyList()
     _serverOverview.value = null
     _connectionStatus.value = ServerConnectionStatus.DISCONNECTED
     _lastSyncError.value = null
@@ -527,9 +549,11 @@ class NexoSyncManager(
       // 6. Sales & Expenses (NEVER for WAREHOUSE)
       if (isOwner || isSeller || isAccountant) {
         apiClient.getSales(cfg.serverBaseUrl, cfg.authToken).onSuccess {
+          _serverSales.value = it
           repository.replaceSyncedSales(it)
         }
         apiClient.getExpenses(cfg.serverBaseUrl, cfg.authToken).onSuccess {
+          _serverExpenses.value = it
           repository.replaceSyncedExpenses(it)
         }
       }
@@ -606,9 +630,12 @@ class NexoSyncManager(
         _serverOverview.value = null
       }
 
-      if (isOwner || isWarehouse) {
-        apiClient.getAssignments(cfg.serverBaseUrl, cfg.authToken).onSuccess {
-          _serverAssignments.value = it
+      if (isOwner || isWarehouse || isSeller) {
+        val assignRes = apiClient.getAssignments(cfg.serverBaseUrl, cfg.authToken)
+        if (assignRes.isSuccess) {
+          _serverAssignments.value = assignRes.getOrDefault(emptyList())
+        } else if (delta != null && delta.assignments.isNotEmpty()) {
+          _serverAssignments.value = delta.assignments
         }
       } else {
         _serverAssignments.value = emptyList()
@@ -752,10 +779,21 @@ class NexoSyncManager(
 
       if (isOwner || isSeller || isAccountant) {
         apiClient.getSales(cfg.serverBaseUrl, cfg.authToken).onSuccess {
+          _serverSales.value = it
           repository.replaceSyncedSales(it)
         }
         apiClient.getExpenses(cfg.serverBaseUrl, cfg.authToken).onSuccess {
+          _serverExpenses.value = it
           repository.replaceSyncedExpenses(it)
+        }
+      }
+
+      if (isOwner || isWarehouse || isSeller) {
+        val assignRes = apiClient.getAssignments(cfg.serverBaseUrl, cfg.authToken)
+        if (assignRes.isSuccess) {
+          _serverAssignments.value = assignRes.getOrDefault(emptyList())
+        } else if (delta.assignments.isNotEmpty()) {
+          _serverAssignments.value = delta.assignments
         }
       }
 
@@ -1002,9 +1040,10 @@ class NexoSyncManager(
     toStoreId: Long,
     items: List<Pair<Long, Double>>,
     notes: String,
-  ): Result<Boolean> = runCatching {
+  ): Result<Pair<ServerAssignmentDto?, Boolean>> = runCatching {
     val cfg = serverPreferences.getConfig()
     val opId = UUID.randomUUID().toString()
+    val nowMs = System.currentTimeMillis()
     val payload = JSONObject().apply {
       put("operation_id", opId)
       if (fromStoreId != null && fromStoreId > 0L) put("from_store_id", fromStoreId)
@@ -1022,10 +1061,30 @@ class NexoSyncManager(
       })
     }.toString()
 
+    val fallbackDto = ServerAssignmentDto(
+      id = 0L,
+      operationId = opId,
+      sellerUserId = null,
+      sellerUsername = null,
+      assignedByName = cfg.displayName.ifBlank { cfg.username },
+      status = "POSTED",
+      notes = notes.trim(),
+      createdAt = nowMs,
+      items = items.map { ServerAssignmentItemDto(it.first, it.second) },
+      fromStoreId = fromStoreId?.takeIf { it > 0L },
+      toStoreId = toStoreId,
+    )
+
     val res = apiClient.postTransferRaw(cfg.serverBaseUrl, cfg.authToken, payload)
     if (res.isSuccess) {
       pullAll()
-      false
+      val matched = _serverAssignments.value.firstOrNull { it.operationId == opId }
+        ?: _serverAssignments.value.firstOrNull {
+          it.toStoreId == toStoreId && it.fromStoreId == fromStoreId?.takeIf { fid -> fid > 0L } &&
+            it.items.size == items.size
+        }
+        ?: fallbackDto
+      matched to false
     } else {
       val err = res.exceptionOrNull()
       if (err is IOException) {
@@ -1034,11 +1093,11 @@ class NexoSyncManager(
             operationId = opId,
             operationType = "TRANSFER",
             payloadJson = payload,
-            createdAt = System.currentTimeMillis(),
+            createdAt = nowMs,
           )
         )
         _connectionStatus.value = ServerConnectionStatus.RECONNECTING
-        true
+        fallbackDto.copy(status = "PENDING_OFFLINE") to true
       } else {
         throw (err ?: IllegalStateException("Error al transferir mercancía"))
       }
@@ -1307,6 +1366,7 @@ class NexoSyncManager(
         }
       }
       apiClient.getSales(cfg.serverBaseUrl, cfg.authToken).onSuccess {
+        _serverSales.value = it
         repository.replaceSyncedSales(it)
       }
       created to false
@@ -1383,6 +1443,7 @@ class NexoSyncManager(
     val res = apiClient.postExpenseRaw(cfg.serverBaseUrl, cfg.authToken, payload)
     if (res.isSuccess) {
       apiClient.getExpenses(cfg.serverBaseUrl, cfg.authToken).onSuccess {
+        _serverExpenses.value = it
         repository.replaceSyncedExpenses(it)
       }
       false

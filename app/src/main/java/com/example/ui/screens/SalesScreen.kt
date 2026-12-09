@@ -1,12 +1,6 @@
 package com.example.ui.screens
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,8 +54,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -90,8 +86,11 @@ import com.example.ui.components.ClearTextButton
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ProductThumbnail
 import com.example.ui.components.StatusPill
+import com.example.ui.components.StoreSelectorChips
+import com.example.ui.components.rememberBluetoothPrintController
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalNexoColors
+import kotlinx.coroutines.delay
 import kotlin.math.roundToLong
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -138,6 +137,7 @@ fun SalesScreen(
   ) -> Unit = { _, _, _, _, _ -> },
   onPrintPartialCut: (PartialCutDraft) -> Unit = {},
   onVerifyAdminPassword: suspend (String) -> Boolean = { false },
+  onSelectActiveStore: (Long) -> Unit = {},
 ) {
   val nexo = LocalNexoColors.current
   val isSeller = state.isSeller
@@ -146,10 +146,40 @@ fun SalesScreen(
   val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
   val canWrite = if (state.isServerMode) state.canSell else true
   val context = LocalContext.current
-  val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
-    ActivityResultContracts.RequestPermission(),
-  ) { granted ->
-    if (!granted) onMessage("Permiso de Bluetooth no concedido. No se puede imprimir el ticket.")
+  val btController = rememberBluetoothPrintController { permanentlyDenied ->
+    onMessage(
+      if (permanentlyDenied) {
+        "Permiso de Bluetooth desactivado. Actívalo en Ajustes -> Aplicaciones para imprimir tickets."
+      } else {
+        "Permiso de Bluetooth necesario para imprimir el ticket."
+      },
+    )
+  }
+
+  val visibleStores = remember(state.stores, isSeller, state.assignedStoreIds) {
+    val active = state.stores.filter { it.isActive }
+    if (isSeller && state.assignedStoreIds.isNotEmpty()) {
+      active.filter { it.id in state.assignedStoreIds }
+    } else {
+      active
+    }
+  }
+  val storeStockMap = state.activeStoreStockByProductId
+
+  val graceEndsAt = state.currentStoreShift?.takeIf { it.status == "CLOSING_GRACE" }?.graceEndsAt
+    ?: state.currentCycle?.takeIf { it.status == "CLOSING" }?.graceEndsAt
+  var graceRemainingSec by remember(graceEndsAt) { mutableLongStateOf(0L) }
+  LaunchedEffect(graceEndsAt) {
+    if (graceEndsAt == null) {
+      graceRemainingSec = 0L
+      return@LaunchedEffect
+    }
+    while (true) {
+      val rem = ((graceEndsAt - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+      graceRemainingSec = rem
+      if (rem <= 0L) break
+      delay(1000L)
+    }
   }
 
   var selectedTab by remember { mutableIntStateOf(0) }
@@ -164,7 +194,7 @@ fun SalesScreen(
   var returnDialogTarget by remember { mutableStateOf<SaleWithItems?>(null) }
 
   fun availStockFor(p: ProductEntity): Double = if (state.isServerMode) {
-    state.myAssignedStockByProductId[p.id] ?: 0.0
+    storeStockMap[p.id] ?: 0.0
   } else {
     p.stock
   }
@@ -188,11 +218,11 @@ fun SalesScreen(
     }
   }
 
-  val outOfStockProducts = remember(state.products, state.isServerMode, state.myAssignedStockByProductId) {
+  val outOfStockProducts = remember(state.products, state.isServerMode, storeStockMap) {
     state.products.filter { availStockFor(it) <= 0.0 }.sortedBy { it.name.lowercase() }
   }
 
-  val filteredProducts = remember(state.products, productSearch, state.isServerMode, state.myAssignedStockByProductId) {
+  val filteredProducts = remember(state.products, productSearch, state.isServerMode, storeStockMap) {
     val q = productSearch.trim().lowercase()
     state.products.filter { p ->
       availStockFor(p) > 0.0 && (q.isEmpty() || p.name.lowercase().contains(q) || p.code.lowercase().contains(q))
@@ -320,6 +350,41 @@ fun SalesScreen(
             )
           }
 
+          if (state.isServerMode && visibleStores.size > 1) {
+            item {
+              StoreSelectorChips(
+                stores = visibleStores,
+                activeStoreId = state.activeStore?.id,
+                onSelectStore = onSelectActiveStore,
+              )
+            }
+          }
+
+          if (state.isServerMode && state.currentStoreShift?.status == "CLOSING_GRACE") {
+            item {
+              val mins = graceRemainingSec / 60L
+              val secs = graceRemainingSec % 60L
+              val timerText = if (graceEndsAt != null) {
+                String.format(java.util.Locale.US, " (%02d:%02d)", mins, secs)
+              } else {
+                ""
+              }
+              Card(
+                shape = MaterialTheme.shapes.small,
+                colors = CardDefaults.cardColors(containerColor = nexo.warningContainer),
+                border = BorderStroke(1.dp, nexo.warning.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth().testTag("sales_closing_grace_banner"),
+              ) {
+                Text(
+                  text = "Cierre global en curso$timerText: finaliza tus ventas pendientes antes del cierre automático.",
+                  style = MaterialTheme.typography.bodySmall,
+                  fontWeight = FontWeight.Medium,
+                  modifier = Modifier.padding(12.dp),
+                )
+              }
+            }
+          }
+
           if (state.isServerMode && activeShift == null) {
             item {
               Card(
@@ -329,7 +394,7 @@ fun SalesScreen(
                 modifier = Modifier.fillMaxWidth().testTag("sales_no_shift_warning"),
               ) {
                 Text(
-                  text = "Abre un turno en Inicio antes de cobrar ventas en el servidor.",
+                  text = "Abre el turno de ${state.activeStore?.name ?: "la tienda"} en Inicio antes de cobrar ventas.",
                   style = MaterialTheme.typography.bodySmall,
                   fontWeight = FontWeight.Medium,
                   modifier = Modifier.padding(12.dp),
@@ -400,7 +465,7 @@ fun SalesScreen(
                 icon = Icons.Outlined.ShoppingCart,
                 title = "Sin productos con existencias",
                 description = if (state.isServerMode) {
-                  "No tienes mercancía asignada con existencias disponibles. Solicita al almacén que te asigne productos."
+                  "No hay existencias disponibles en ${state.activeStore?.name ?: "esta tienda"}. Solicita al almacén que transfiera mercancía."
                 } else {
                   "Los productos agotados se muestran en Inventario hasta que repongas stock."
                 },
@@ -854,7 +919,7 @@ fun SalesScreen(
       onSharePdf = { onShareReceiptPdf(sale) },
       onPrintPdf = { onPrintReceiptPdf(context, sale) },
       onPrintTicket = { showTicketPreview = true },
-      canRecordReturn = !state.isServerMode && canWrite,
+      canRecordReturn = canWrite,
       onRequestReturn = { returnDialogTarget = sale },
       hideProfit = hideCosts,
       attendedByLabel = attendedByLabel,
@@ -891,11 +956,7 @@ fun SalesScreen(
       onDismiss = { showPartialCutDialog = false },
       onPrintCut = { draft ->
         showPartialCutDialog = false
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-          ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-        ) {
-          bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-        } else {
+        btController.requestOrRun {
           onPrintPartialCut(draft)
         }
       },
@@ -925,11 +986,7 @@ fun SalesScreen(
       confirmButton = {
         TextButton(onClick = {
           showTicketPreview = false
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-          ) {
-            bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-          } else {
+          btController.requestOrRun {
             onPrintTicket(sale)
           }
         }) { Text("Imprimir") }

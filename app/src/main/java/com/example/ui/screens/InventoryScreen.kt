@@ -1,11 +1,8 @@
 package com.example.ui.screens
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
-import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -41,12 +38,13 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.Inventory2
-import androidx.compose.material.icons.outlined.LocalShipping
-import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.ReportProblem
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Storefront
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.AlertDialog
@@ -89,13 +87,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import com.example.core.Formatters
 import com.example.core.ProductMetadataCodec
 import com.example.core.ServerUiLabels
 import com.example.core.TicketPrinter
 import com.example.data.local.MovementType
 import com.example.data.local.ProductEntity
+import com.example.data.remote.ServerAssignmentDto
 import com.example.ui.NexoAppState
 import com.example.ui.components.AutoShrinkSingleLineText
 import com.example.ui.components.BarcodeScannerDialog
@@ -103,6 +101,7 @@ import com.example.ui.components.ClearTextButton
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ProductThumbnail
 import com.example.ui.components.StatusPill
+import com.example.ui.components.rememberBluetoothPrintController
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalNexoColors
 import java.io.File
@@ -167,8 +166,12 @@ fun InventoryScreen(
   onShareAvailableInventoryPdf: () -> Unit = {},
   onPrintAvailableInventoryPdf: (Context) -> Unit = {},
   onSetProductActive: (Long, Boolean, () -> Unit) -> Unit = { _, _, cb -> cb() },
-  onPostWarehouseReceipt: (items: List<Pair<Long, Double>>, reason: String, onDone: () -> Unit) -> Unit = { _, _, cb -> cb() },
   onPostInventoryAssignment: (sellerUserId: Long, items: List<Pair<Long, Double>>, notes: String, onDone: () -> Unit) -> Unit = { _, _, _, cb -> cb() },
+  onPostInventoryTransfer: (fromStoreId: Long?, toStoreId: Long, items: List<Pair<Long, Double>>, notes: String, onDone: () -> Unit) -> Unit = { _, _, _, _, cb -> cb() },
+  onPostInventoryShrinkage: (storeId: Long?, productId: Long, quantity: Double, reason: String, onDone: () -> Unit) -> Unit = { _, _, _, _, cb -> cb() },
+  lastCompletedTransfer: ServerAssignmentDto? = null,
+  onDismissTransferReceipt: () -> Unit = {},
+  onPrintTransferTicket: (ServerAssignmentDto) -> Unit = {},
   onMessage: (String) -> Unit = {},
 ) {
   val nexo = LocalNexoColors.current
@@ -181,10 +184,14 @@ fun InventoryScreen(
   ) { uri ->
     if (uri != null) onSaveAvailableInventoryPdf(context, uri)
   }
-  val btPermissionLauncher = rememberLauncherForActivityResult(
-    ActivityResultContracts.RequestPermission(),
-  ) { granted ->
-    if (!granted) onMessage("Permiso de Bluetooth no concedido. No se puede imprimir el ticket.")
+  val btController = rememberBluetoothPrintController { permanentlyDenied ->
+    onMessage(
+      if (permanentlyDenied) {
+        "Permiso de Bluetooth desactivado. Actívalo en Ajustes -> Aplicaciones para imprimir."
+      } else {
+        "Permiso de Bluetooth requerido para imprimir el ticket."
+      },
+    )
   }
 
   var selectedTab by remember { mutableIntStateOf(0) }
@@ -206,15 +213,24 @@ fun InventoryScreen(
   var showCategoriesDialog by remember { mutableStateOf(false) }
   var showAvailableExportDialog by remember { mutableStateOf(false) }
   var hideScannedDialog by remember { mutableStateOf(false) }
-  var serverPoolTab by remember(state.isServerMode, state.canReadWarehouse) {
-    mutableIntStateOf(if (state.isServerMode && !state.canReadWarehouse) 1 else 0)
+  val activeStores = remember(state.stores) { state.stores.filter { it.isActive } }
+  var selectedPoolStoreId by remember(state.isServerMode, state.canReadWarehouse, state.activeStore?.id) {
+    mutableStateOf(
+      if (state.isServerMode && !state.canReadWarehouse) state.activeStore?.id else null
+    )
   }
-  var showWarehouseReceiptDialog by remember { mutableStateOf(false) }
-  var showAssignInventoryDialog by remember { mutableStateOf(false) }
+  var selectedReceiptTransfer by remember { mutableStateOf<ServerAssignmentDto?>(null) }
+  var showTransferDialog by remember { mutableStateOf(false) }
+  var showShrinkageDialog by remember { mutableStateOf(false) }
+  var preselectedShrinkageProduct by remember { mutableStateOf<ProductEntity?>(null) }
 
   fun displayedStockFor(p: ProductEntity): Double = if (state.isServerMode) {
-    if (serverPoolTab == 1) state.myAssignedStockByProductId[p.id] ?: 0.0
-    else state.warehouseStockByProductId[p.id] ?: p.stock
+    val sid = selectedPoolStoreId
+    if (sid == null) {
+      state.warehouseStockByProductId[p.id] ?: p.stock
+    } else {
+      state.storeInventoryByStoreId[sid]?.get(p.id) ?: 0.0
+    }
   } else {
     p.stock
   }
@@ -222,9 +238,9 @@ fun InventoryScreen(
   val (availableStockCount, outOfStockCount, lowStockCount) = remember(
     state.products,
     state.isServerMode,
-    serverPoolTab,
+    selectedPoolStoreId,
     state.warehouseStockByProductId,
-    state.myAssignedStockByProductId,
+    state.storeInventoryByStoreId,
   ) {
     var avail = 0
     var out = 0
@@ -251,8 +267,12 @@ fun InventoryScreen(
     }
   }
 
-  val mergedCategoryNames = remember(state.savedCategories, state.products) {
-    (state.savedCategories + state.products.map { it.category })
+  val serverCategoryNames = remember(state.serverCategories) {
+    state.serverCategories.map { it.name.trim() }.filter { it.isNotEmpty() }
+  }
+
+  val mergedCategoryNames = remember(state.savedCategories, serverCategoryNames, state.products) {
+    (state.savedCategories + serverCategoryNames + state.products.map { it.category })
       .map { it.trim() }
       .filter { it.isNotEmpty() }
       .distinctBy { it.lowercase() }
@@ -285,9 +305,9 @@ fun InventoryScreen(
     selectedCategory,
     filterMode,
     state.isServerMode,
-    serverPoolTab,
+    selectedPoolStoreId,
     state.warehouseStockByProductId,
-    state.myAssignedStockByProductId,
+    state.storeInventoryByStoreId,
   ) {
     val q = searchQuery.trim().lowercase()
     val source = if (filterMode == InventoryFilterMode.ARCHIVED) state.archivedProducts else state.products
@@ -310,18 +330,18 @@ fun InventoryScreen(
   val totalCostValue = remember(
     state.products,
     state.isServerMode,
-    serverPoolTab,
+    selectedPoolStoreId,
     state.warehouseStockByProductId,
-    state.myAssignedStockByProductId,
+    state.storeInventoryByStoreId,
   ) {
     state.products.sumOf { (displayedStockFor(it).coerceAtLeast(0.0) * it.costPriceCents.toDouble()).toLong() }
   }
   val totalSaleValue = remember(
     state.products,
     state.isServerMode,
-    serverPoolTab,
+    selectedPoolStoreId,
     state.warehouseStockByProductId,
-    state.myAssignedStockByProductId,
+    state.storeInventoryByStoreId,
   ) {
     state.products.sumOf { (displayedStockFor(it).coerceAtLeast(0.0) * it.salePriceCents.toDouble()).toLong() }
   }
@@ -446,7 +466,10 @@ fun InventoryScreen(
           }
 
           item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val categoryCounts = remember(state.products) {
+              state.products.groupingBy { it.category.trim().ifEmpty { "General" }.lowercase() }.eachCount()
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
               Row(
                 modifier = Modifier
                   .fillMaxWidth()
@@ -454,15 +477,6 @@ fun InventoryScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
-                if (canWrite) {
-                  FilterChip(
-                    selected = showCategoriesDialog,
-                    onClick = { showCategoriesDialog = true },
-                    leadingIcon = { Icon(Icons.Outlined.Category, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Categorías", maxLines = 1, softWrap = false) },
-                    modifier = Modifier.testTag("inventory_manage_categories_button"),
-                  )
-                }
                 FilterChip(
                   selected = filterMode == InventoryFilterMode.OUT_OF_STOCK,
                   onClick = {
@@ -503,20 +517,68 @@ fun InventoryScreen(
                   )
                 }
               }
-              Row(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+
+              Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                border = BorderStroke(1.dp, nexo.cardBorder),
               ) {
-                categories.forEach { cat ->
-                  FilterChip(
-                    selected = selectedCategory == cat,
-                    onClick = { selectedCategory = cat },
-                    label = { Text(cat, maxLines = 1, softWrap = false) },
-                    modifier = Modifier.testTag("inventory_category_chip_$cat"),
-                  )
+                Column(
+                  modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                  verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                      Icon(
+                        Icons.Outlined.Category,
+                        contentDescription = null,
+                        tint = nexo.mediumBlue,
+                        modifier = Modifier.size(16.dp),
+                      )
+                      Text(
+                        text = "Categorías (${(categories.size - 1).coerceAtLeast(0)})",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                      )
+                    }
+                    if (canWrite) {
+                      TextButton(
+                        onClick = { showCategoriesDialog = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.heightIn(min = 36.dp).testTag("inventory_manage_categories_button"),
+                      ) {
+                        Text("Gestionar", style = MaterialTheme.typography.labelMedium)
+                      }
+                    }
+                  }
+                  Row(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    categories.forEach { cat ->
+                      val count = if (cat == "Todas") {
+                        state.products.size
+                      } else {
+                        categoryCounts[cat.lowercase()] ?: 0
+                      }
+                      FilterChip(
+                        selected = selectedCategory == cat,
+                        onClick = { selectedCategory = cat },
+                        label = { Text("$cat ($count)", maxLines = 1, softWrap = false) },
+                        modifier = Modifier.testTag("inventory_category_chip_$cat"),
+                      )
+                    }
+                  }
                 }
               }
             }
@@ -531,69 +593,67 @@ fun InventoryScreen(
                 ) {
                   if (state.canReadWarehouse || state.canManageCatalog) {
                     FilterChip(
-                      selected = serverPoolTab == 0,
-                      onClick = { serverPoolTab = 0 },
+                      selected = selectedPoolStoreId == null,
+                      onClick = { selectedPoolStoreId = null },
                       label = { Text("Almacén general", maxLines = 1, softWrap = false) },
                       modifier = Modifier.testTag("inventory_pool_warehouse"),
                     )
                   }
-                  FilterChip(
-                    selected = serverPoolTab == 1,
-                    onClick = { serverPoolTab = 1 },
-                    label = { Text("Mi asignado", maxLines = 1, softWrap = false) },
-                    modifier = Modifier.testTag("inventory_pool_mine"),
-                  )
+                  activeStores.forEach { store ->
+                    FilterChip(
+                      selected = selectedPoolStoreId == store.id,
+                      onClick = { selectedPoolStoreId = store.id },
+                      leadingIcon = {
+                        Icon(Icons.Outlined.Storefront, contentDescription = null, modifier = Modifier.size(16.dp))
+                      },
+                      label = { Text(store.name, maxLines = 1, softWrap = false) },
+                      modifier = Modifier.testTag("inventory_pool_store_${store.id}"),
+                    )
+                  }
                 }
-                if (state.canWriteWarehouse || state.canAssignInventory) {
-                  FlowRow(
+                if (state.canAssignInventory) {
+                  Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    maxItemsInEachRow = 2,
                   ) {
-                    if (state.canWriteWarehouse) {
-                      Button(
-                        onClick = { showWarehouseReceiptDialog = true },
-                        enabled = !isBusy && state.products.isNotEmpty(),
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        modifier = Modifier
-                          .weight(1f)
-                          .widthIn(min = 140.dp)
-                          .heightIn(min = 48.dp)
-                          .testTag("inventory_warehouse_receipt_btn"),
-                      ) {
-                        Icon(Icons.Outlined.LocalShipping, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                          text = "Entrada almacén",
-                          maxLines = 2,
-                          overflow = TextOverflow.Ellipsis,
-                          textAlign = TextAlign.Center,
-                        )
-                      }
+                    Button(
+                      onClick = { showTransferDialog = true },
+                      enabled = !isBusy && state.products.isNotEmpty() && activeStores.isNotEmpty(),
+                      shape = RoundedCornerShape(12.dp),
+                      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                      modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("inventory_transfer_btn"),
+                    ) {
+                      Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                      Spacer(Modifier.width(6.dp))
+                      Text(
+                        text = "Transferir mercancía",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
                     }
-                    if (state.canAssignInventory) {
-                      OutlinedButton(
-                        onClick = { showAssignInventoryDialog = true },
-                        enabled = !isBusy && state.products.isNotEmpty() && state.serverUsers.any { it.isActive },
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        modifier = Modifier
-                          .weight(1f)
-                          .widthIn(min = 140.dp)
-                          .heightIn(min = 48.dp)
-                          .testTag("inventory_assign_seller_btn"),
-                      ) {
-                        Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                          text = "Asignar vendedor",
-                          maxLines = 2,
-                          overflow = TextOverflow.Ellipsis,
-                          textAlign = TextAlign.Center,
-                        )
-                      }
+                    OutlinedButton(
+                      onClick = {
+                        preselectedShrinkageProduct = null
+                        showShrinkageDialog = true
+                      },
+                      enabled = !isBusy && state.products.isNotEmpty(),
+                      shape = RoundedCornerShape(12.dp),
+                      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                      modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("inventory_shrinkage_btn"),
+                    ) {
+                      Icon(Icons.Outlined.ReportProblem, contentDescription = null, modifier = Modifier.size(18.dp))
+                      Spacer(Modifier.width(6.dp))
+                      Text(
+                        text = "Registrar merma",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
                     }
                   }
                 }
@@ -735,9 +795,14 @@ fun InventoryScreen(
                       )
                       if (state.isServerMode) {
                         val whQty = state.warehouseStockByProductId[product.id] ?: product.stock
-                        val myQty = state.myAssignedStockByProductId[product.id] ?: 0.0
+                        val selectedStoreName = activeStores.firstOrNull { it.id == selectedPoolStoreId }?.name
+                        val storesTotal = activeStores.sumOf { state.storeInventoryByStoreId[it.id]?.get(product.id) ?: 0.0 }
                         Text(
-                          text = "Almacén: ${Formatters.formatQuantity(whQty)}  •  Mi asignado: ${Formatters.formatQuantity(myQty)}",
+                          text = if (selectedStoreName != null) {
+                            "Almacén: ${Formatters.formatQuantity(whQty)}  •  $selectedStoreName: ${Formatters.formatQuantity(currentStock)}"
+                          } else {
+                            "Almacén: ${Formatters.formatQuantity(whQty)}  •  En tiendas: ${Formatters.formatQuantity(storesTotal)}"
+                          },
                           style = MaterialTheme.typography.labelSmall,
                           color = nexo.mediumBlue,
                         )
@@ -752,6 +817,15 @@ fun InventoryScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = if (!product.isActive || isOutOfStock) nexo.loss else MaterialTheme.colorScheme.onSurfaceVariant,
                       )
+                    }
+                    if (product.isActive && canWrite) {
+                      Spacer(Modifier.width(4.dp))
+                      IconButton(
+                        onClick = { menuProduct = product },
+                        modifier = Modifier.size(48.dp).testTag("edit_product_${product.id}"),
+                      ) {
+                        Icon(Icons.Outlined.Edit, contentDescription = "Opciones de ${product.name}", tint = nexo.mediumBlue)
+                      }
                     }
                     if (!product.isActive && canWrite) {
                       Spacer(Modifier.width(8.dp))
@@ -778,29 +852,54 @@ fun InventoryScreen(
           contentPadding = PaddingValues(16.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+          if (state.canAssignInventory) {
+            item {
+              Button(
+                onClick = { showTransferDialog = true },
+                enabled = !isBusy && state.products.isNotEmpty() && activeStores.isNotEmpty(),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("inventory_assignments_new_transfer_btn"),
+              ) {
+                Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Nueva transferencia de mercancía")
+              }
+            }
+          }
           if (state.serverAssignments.isEmpty()) {
             item {
               EmptyStateCard(
                 icon = Icons.Outlined.SwapVert,
-                title = "Sin asignaciones registradas",
-                description = "Aquí aparecen las transferencias desde Almacén general hacia vendedores.",
+                title = "Sin transferencias registradas",
+                description = "Aquí aparecen las transferencias desde Almacén general o entre tiendas.",
               )
             }
           } else {
             items(state.serverAssignments, key = { it.id }) { a ->
               val totalQty = a.items.sumOf { it.quantity }
               Card(
+                onClick = { selectedReceiptTransfer = a },
                 shape = MaterialTheme.shapes.small,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, nexo.cardBorder),
               ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  val fromLabel = a.fromStoreId?.let { fid ->
+                    state.stores.firstOrNull { it.id == fid }?.name ?: "Tienda #$fid"
+                  } ?: "Almacén general"
+                  val toLabel = a.toStoreId?.let { tid ->
+                    state.stores.firstOrNull { it.id == tid }?.name ?: "Tienda #$tid"
+                  } ?: (a.sellerUsername ?: "Tienda")
                   Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(
-                      text = "Asignación #${a.id} -> ${a.sellerUsername ?: "Vendedor"}",
+                      text = "$fromLabel -> $toLabel",
                       style = MaterialTheme.typography.titleSmall,
                       fontWeight = FontWeight.SemiBold,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      modifier = Modifier.weight(1f),
                     )
+                    Spacer(Modifier.width(8.dp))
                     StatusPill(
                       text = ServerUiLabels.assignmentStatusSpanish(a.status),
                       color = nexo.profit,
@@ -816,11 +915,26 @@ fun InventoryScreen(
                   if (a.notes.isNotBlank()) {
                     Text(a.notes, style = MaterialTheme.typography.labelSmall)
                   }
-                  Text(
-                    text = Formatters.formatDateTime(a.createdAt, df),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Text(
+                      text = Formatters.formatDateTime(a.createdAt, df),
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(
+                      onClick = { selectedReceiptTransfer = a },
+                      contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                      modifier = Modifier.heightIn(min = 36.dp).testTag("assignment_ticket_btn_${a.id}"),
+                    ) {
+                      Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                      Spacer(Modifier.width(4.dp))
+                      Text("Ticket", style = MaterialTheme.typography.labelMedium)
+                    }
+                  }
                 }
               }
             }
@@ -946,7 +1060,7 @@ fun InventoryScreen(
 
   if (showCategoriesDialog) {
     ManageCategoriesDialog(
-      categories = state.savedCategories,
+      categories = (state.savedCategories + serverCategoryNames).distinctBy { it.lowercase() },
       products = state.products,
       isBusy = isBusy,
       onAddCategory = onAddCategory,
@@ -1085,38 +1199,50 @@ fun InventoryScreen(
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
           Text("Elige una acción:")
           if (p.isActive) {
-            Button(onClick = {
-              showCreateDialog = false
-              prefillCodeForNew = ""
-              editingProduct = p
-              menuProduct = null
-            }, modifier = Modifier.fillMaxWidth()) { Text("Editar") }
-            Button(onClick = {
-              movementTargetProduct = p
-              menuProduct = null
-            }, modifier = Modifier.fillMaxWidth()) { Text("Movimientos") }
-            Button(onClick = {
-              adjustTargetProduct = p
-              menuProduct = null
-            }, modifier = Modifier.fillMaxWidth()) { Text("Ajustar") }
-            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
-            OutlinedButton(
-              onClick = {
-                onSetProductActive(p.id, false) { menuProduct = null }
-              },
-              enabled = !isBusy && p.stock <= 0.0001,
-              modifier = Modifier.fillMaxWidth().testTag("archive_product_menu_button"),
-            ) {
-              Icon(Icons.Outlined.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(Modifier.width(6.dp))
-              Text("Archivar (liberar cupo)")
+            if (canWrite) {
+              Button(onClick = {
+                showCreateDialog = false
+                prefillCodeForNew = ""
+                editingProduct = p
+                menuProduct = null
+              }, modifier = Modifier.fillMaxWidth()) { Text("Editar producto") }
             }
-            if (p.stock > 0.0001) {
-              Text(
-                text = "Solo puedes archivar productos con stock en 0.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
+            if (state.isServerMode) {
+              if (state.canAssignInventory) {
+                Button(onClick = {
+                  preselectedShrinkageProduct = p
+                  showShrinkageDialog = true
+                  menuProduct = null
+                }, modifier = Modifier.fillMaxWidth()) { Text("Registrar merma") }
+              }
+            } else {
+              Button(onClick = {
+                movementTargetProduct = p
+                menuProduct = null
+              }, modifier = Modifier.fillMaxWidth()) { Text("Movimientos") }
+              Button(onClick = {
+                adjustTargetProduct = p
+                menuProduct = null
+              }, modifier = Modifier.fillMaxWidth()) { Text("Ajustar") }
+              HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+              OutlinedButton(
+                onClick = {
+                  onSetProductActive(p.id, false) { menuProduct = null }
+                },
+                enabled = !isBusy && p.stock <= 0.0001,
+                modifier = Modifier.fillMaxWidth().testTag("archive_product_menu_button"),
+              ) {
+                Icon(Icons.Outlined.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Archivar (liberar cupo)")
+              }
+              if (p.stock > 0.0001) {
+                Text(
+                  text = "Solo puedes archivar productos con stock en 0.",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
             }
           } else {
             Button(
@@ -1178,11 +1304,7 @@ fun InventoryScreen(
           Button(
             onClick = {
               showAvailableExportDialog = false
-              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-              ) {
-                btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-              } else {
+              btController.requestOrRun {
                 onPrintAvailableInventoryTicket()
               }
             },
@@ -1229,12 +1351,58 @@ fun InventoryScreen(
     )
   }
 
-  if (showWarehouseReceiptDialog) {
+  if (showTransferDialog) {
+    BulkInventoryTransferDialog(
+      state = state,
+      activeStores = activeStores,
+      isBusy = isBusy,
+      onDismiss = { showTransferDialog = false },
+      onConfirmTransfer = { fromStoreId, toStoreId, items, notes ->
+        onPostInventoryTransfer(fromStoreId, toStoreId, items, notes) {
+          showTransferDialog = false
+        }
+      },
+    )
+  }
+
+  val activeTransferReceipt = selectedReceiptTransfer ?: lastCompletedTransfer
+  if (activeTransferReceipt != null && state.config != null) {
+    TransferReceiptDialog(
+      assignment = activeTransferReceipt,
+      config = state.config,
+      products = state.products,
+      stores = state.stores,
+      printerPaperWidthMm = printerPaperWidthMm,
+      isBusy = isBusy,
+      onDismiss = {
+        selectedReceiptTransfer = null
+        onDismissTransferReceipt()
+      },
+      onPrintTicket = onPrintTransferTicket,
+      onMessage = onMessage,
+    )
+  }
+
+  if (showShrinkageDialog) {
     val activeCatalog = remember(state.products) { state.products.sortedBy { it.name.lowercase() } }
+    var shrinkageStoreId by remember(preselectedShrinkageProduct?.id, selectedPoolStoreId) {
+      mutableStateOf(if (state.isOwner) selectedPoolStoreId else null)
+    }
     var search by remember { mutableStateOf("") }
-    var selectedProduct by remember { mutableStateOf(activeCatalog.firstOrNull()) }
+    fun poolStock(p: ProductEntity): Double = if (shrinkageStoreId == null) {
+      state.warehouseStockByProductId[p.id] ?: p.stock
+    } else {
+      state.storeInventoryByStoreId[shrinkageStoreId]?.get(p.id) ?: 0.0
+    }
+    var selectedProduct by remember(preselectedShrinkageProduct?.id) {
+      mutableStateOf(
+        preselectedShrinkageProduct
+          ?: activeCatalog.firstOrNull { poolStock(it) > 0.0 }
+          ?: activeCatalog.firstOrNull()
+      )
+    }
     var qtyInput by remember { mutableStateOf("1") }
-    var reasonInput by remember { mutableStateOf("") }
+    var reasonInput by remember { mutableStateOf("Merma / deterioro") }
     var dialogErr by remember { mutableStateOf<String?>(null) }
     val matches = remember(activeCatalog, search) {
       val q = search.trim().lowercase()
@@ -1244,13 +1412,42 @@ fun InventoryScreen(
     }
 
     AlertDialog(
-      onDismissRequest = { showWarehouseReceiptDialog = false },
-      title = { Text("Entrada a Almacén general") },
+      onDismissRequest = {
+        showShrinkageDialog = false
+        preselectedShrinkageProduct = null
+      },
+      title = { Text("Registrar merma") },
       text = {
         Column(
           modifier = Modifier.verticalScroll(rememberScrollState()),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+          if (state.isOwner && activeStores.isNotEmpty()) {
+            Text("Ubicación:", style = MaterialTheme.typography.labelMedium)
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              FilterChip(
+                selected = shrinkageStoreId == null,
+                onClick = { shrinkageStoreId = null; dialogErr = null },
+                label = { Text("Almacén general", maxLines = 1, softWrap = false) },
+              )
+              activeStores.forEach { st ->
+                FilterChip(
+                  selected = shrinkageStoreId == st.id,
+                  onClick = { shrinkageStoreId = st.id; dialogErr = null },
+                  label = { Text(st.name, maxLines = 1, softWrap = false) },
+                )
+              }
+            }
+          } else {
+            Text(
+              "Las mermas de almacén se descuentan del Almacén general.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
           OutlinedTextField(
             value = search,
             onValueChange = { search = it },
@@ -1259,12 +1456,12 @@ fun InventoryScreen(
             modifier = Modifier.fillMaxWidth(),
           )
           LazyColumn(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 160.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(max = 150.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
           ) {
-            items(matches, key = { "wh_pick_${it.id}" }) { p ->
+            items(matches, key = { "shrink_pick_${it.id}" }) { p ->
               val isSel = selectedProduct?.id == p.id
-              val whQty = state.warehouseStockByProductId[p.id] ?: p.stock
+              val avail = poolStock(p)
               Card(
                 onClick = { selectedProduct = p; dialogErr = null },
                 colors = CardDefaults.cardColors(
@@ -1273,7 +1470,7 @@ fun InventoryScreen(
                 ),
               ) {
                 Text(
-                  text = "${p.name} (${p.code}) • Almacén: ${Formatters.formatQuantity(whQty)}",
+                  text = "${p.name} (${p.code}) • Disp.: ${Formatters.formatQuantity(avail)}",
                   style = MaterialTheme.typography.bodySmall,
                   modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
                 )
@@ -1283,15 +1480,15 @@ fun InventoryScreen(
           OutlinedTextField(
             value = qtyInput,
             onValueChange = { qtyInput = it; dialogErr = null },
-            label = { Text("Cantidad a ingresar") },
+            label = { Text("Cantidad de merma") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
           )
           OutlinedTextField(
             value = reasonInput,
-            onValueChange = { reasonInput = it },
-            label = { Text("Motivo / proveedor (opcional)") },
+            onValueChange = { reasonInput = it; dialogErr = null },
+            label = { Text("Motivo") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
           )
@@ -1305,140 +1502,27 @@ fun InventoryScreen(
           onClick = {
             val target = selectedProduct
             val qty = Formatters.parseQuantity(qtyInput)
+            val avail = target?.let { poolStock(it) } ?: 0.0
+            val reason = reasonInput.trim()
             when {
               target == null -> dialogErr = "Selecciona un producto."
               qty == null || qty <= 0.0 -> dialogErr = "Ingresa una cantidad mayor a cero."
-              else -> onPostWarehouseReceipt(
-                listOf(target.id to qty),
-                reasonInput.trim().ifBlank { "Entrada almacén" },
-              ) { showWarehouseReceiptDialog = false }
-            }
-          },
-          enabled = !isBusy,
-        ) { Text("Registrar entrada") }
-      },
-      dismissButton = {
-        TextButton(onClick = { showWarehouseReceiptDialog = false }) { Text("Cancelar") }
-      },
-    )
-  }
-
-  if (showAssignInventoryDialog) {
-    val activeCatalog = remember(state.products) { state.products.sortedBy { it.name.lowercase() } }
-    val activeUsers = remember(state.serverUsers) { state.serverUsers.filter { it.isActive } }
-    var selectedSellerId by remember { mutableStateOf(activeUsers.firstOrNull()?.id) }
-    var search by remember { mutableStateOf("") }
-    var selectedProduct by remember {
-      mutableStateOf(
-        activeCatalog.firstOrNull { (state.warehouseStockByProductId[it.id] ?: it.stock) > 0.0 }
-          ?: activeCatalog.firstOrNull()
-      )
-    }
-    var qtyInput by remember { mutableStateOf("1") }
-    var notesInput by remember { mutableStateOf("") }
-    var dialogErr by remember { mutableStateOf<String?>(null) }
-    val matches = remember(activeCatalog, search) {
-      val q = search.trim().lowercase()
-      if (q.isEmpty()) activeCatalog else activeCatalog.filter {
-        it.name.lowercase().contains(q) || it.code.lowercase().contains(q)
-      }
-    }
-
-    AlertDialog(
-      onDismissRequest = { showAssignInventoryDialog = false },
-      title = { Text("Asignar inventario a vendedor") },
-      text = {
-        Column(
-          modifier = Modifier.verticalScroll(rememberScrollState()),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Text("Vendedor / cajero destino:", style = MaterialTheme.typography.labelMedium)
-          FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            activeUsers.forEach { u ->
-              FilterChip(
-                selected = selectedSellerId == u.id,
-                onClick = { selectedSellerId = u.id; dialogErr = null },
-                label = { Text("${u.displayName} (${ServerUiLabels.roleSpanishName(u.role)})", maxLines = 1) },
-              )
-            }
-          }
-          OutlinedTextField(
-            value = search,
-            onValueChange = { search = it },
-            label = { Text("Buscar producto en almacén") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          LazyColumn(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 150.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            items(matches, key = { "assign_pick_${it.id}" }) { p ->
-              val isSel = selectedProduct?.id == p.id
-              val whQty = state.warehouseStockByProductId[p.id] ?: p.stock
-              Card(
-                onClick = { selectedProduct = p; dialogErr = null },
-                colors = CardDefaults.cardColors(
-                  containerColor = if (isSel) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                  else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                ),
-              ) {
-                Text(
-                  text = "${p.name} (${p.code}) • Disp. almacén: ${Formatters.formatQuantity(whQty)}",
-                  style = MaterialTheme.typography.bodySmall,
-                  modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                )
+              qty > avail + 0.0001 -> dialogErr = "Supera el disponible (${Formatters.formatQuantity(avail)})."
+              reason.isEmpty() -> dialogErr = "Indica el motivo de la merma."
+              else -> onPostInventoryShrinkage(shrinkageStoreId, target.id, qty, reason) {
+                showShrinkageDialog = false
+                preselectedShrinkageProduct = null
               }
             }
-          }
-          OutlinedTextField(
-            value = qtyInput,
-            onValueChange = { qtyInput = it; dialogErr = null },
-            label = { Text("Cantidad a asignar") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          OutlinedTextField(
-            value = notesInput,
-            onValueChange = { notesInput = it },
-            label = { Text("Notas (opcional)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          if (dialogErr != null) {
-            Text(dialogErr!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-          }
-        }
-      },
-      confirmButton = {
-        Button(
-          onClick = {
-            val sellerId = selectedSellerId
-            val target = selectedProduct
-            val qty = Formatters.parseQuantity(qtyInput)
-            val whAvailable = target?.let { state.warehouseStockByProductId[it.id] ?: it.stock } ?: 0.0
-            when {
-              sellerId == null -> dialogErr = "Selecciona un usuario."
-              target == null -> dialogErr = "Selecciona un producto."
-              qty == null || qty <= 0.0 -> dialogErr = "Ingresa una cantidad mayor a cero."
-              qty > whAvailable + 0.0001 -> dialogErr = "Supera el disponible en almacén (${Formatters.formatQuantity(whAvailable)})."
-              else -> onPostInventoryAssignment(
-                sellerId,
-                listOf(target.id to qty),
-                notesInput.trim(),
-              ) { showAssignInventoryDialog = false }
-            }
           },
           enabled = !isBusy,
-        ) { Text("Asignar") }
+        ) { Text("Registrar merma") }
       },
       dismissButton = {
-        TextButton(onClick = { showAssignInventoryDialog = false }) { Text("Cancelar") }
+        TextButton(onClick = {
+          showShrinkageDialog = false
+          preselectedShrinkageProduct = null
+        }) { Text("Cancelar") }
       },
     )
   }

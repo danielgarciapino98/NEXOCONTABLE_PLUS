@@ -15,9 +15,12 @@ import com.example.data.local.ProductEntity
 import com.example.data.local.PurchaseWithItems
 import com.example.data.local.SaleWithItems
 import com.example.data.local.WorkShiftEntity
+import com.example.data.remote.ServerAssignmentDto
+import com.example.data.remote.ServerShiftAuditPreviewDto
+import com.example.data.remote.ServerStoreDto
+import com.example.data.remote.ServerStoreShiftDto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStream
@@ -841,6 +844,164 @@ class TicketPrinter(
       lines += separator(cols)
       return lines.joinToString("\n")
     }
+
+    fun transferPreview(
+      assignment: ServerAssignmentDto,
+      stores: List<ServerStoreDto>,
+      products: List<ProductEntity>,
+      config: BusinessConfigEntity,
+      paperWidthMm: Int = 58,
+    ): String {
+      val cols = columnsForWidth(paperWidthMm)
+      val storeById = stores.associateBy { it.id }
+      val prodById = products.associateBy { it.id }
+      val originName = assignment.fromStoreId?.let { storeById[it]?.name ?: "Tienda #$it" } ?: "Almacén General"
+      val destName = when {
+        assignment.toStoreId != null -> storeById[assignment.toStoreId]?.name ?: "Tienda #${assignment.toStoreId}"
+        !assignment.sellerUsername.isNullOrBlank() -> "Vendedor: ${assignment.sellerUsername}"
+        else -> "Tienda destino"
+      }
+      val totalUnits = assignment.items.sumOf { it.quantity }
+      val lines = mutableListOf<String>()
+      lines += wrapLine(config.businessName, cols)
+      lines += "TICKET DE TRANSFERENCIA"
+      if (assignment.id > 0L) lines += wrapLine("Folio: TRF-${assignment.id}", cols)
+      if (assignment.createdAt > 0L) {
+        lines += wrapLine("Fecha: ${Formatters.formatDateTime(assignment.createdAt, config.dateFormatPattern)}", cols)
+      }
+      lines += wrapLine("Origen: $originName", cols)
+      lines += wrapLine("Destino: $destName", cols)
+      assignment.assignedByName?.takeIf { it.isNotBlank() }?.let {
+        lines += wrapLine("Autorizó: $it", cols)
+      }
+      lines += separator(cols)
+      assignment.items.forEach { item ->
+        val p = prodById[item.productId]
+        val label = p?.let { "${it.code} ${it.name}" } ?: "Producto #${item.productId}"
+        lines += wrapLine(label, cols)
+        lines += formatRow("  Cantidad:", "${Formatters.formatQuantity(item.quantity)} u.", cols)
+      }
+      lines += separator(cols)
+      lines += formatRow("Productos:", "${assignment.items.size}", cols)
+      lines += formatRow("Total unidades:", Formatters.formatQuantity(totalUnits), cols)
+      if (assignment.notes.isNotBlank()) lines += wrapLine("Notas: ${assignment.notes}", cols)
+      lines += separator(cols)
+      return lines.joinToString("\n")
+    }
+
+    fun serverShiftAuditPreview(
+      audit: ServerShiftAuditPreviewDto,
+      countedCashCents: Long,
+      countedTransferCents: Long,
+      countedMap: Map<Long, Double>,
+      notes: String,
+      valuationMethod: String,
+      config: BusinessConfigEntity,
+      paperWidthMm: Int = 58,
+    ): String {
+      val cols = columnsForWidth(paperWidthMm)
+      val sym = config.currencySymbol
+      val df = config.dateFormatPattern
+      val useCost = valuationMethod == "COST_PRICE"
+      val lines = mutableListOf<String>()
+      lines += wrapLine(config.businessName, cols)
+      lines += "CONTEO DE TURNO #${audit.shift.id}"
+      lines += wrapLine("Tienda: ${audit.storeName}", cols)
+      if (audit.shift.openedBy.isNotBlank()) lines += wrapLine("Abrió: ${audit.shift.openedBy}", cols)
+      lines += wrapLine("Fecha: ${Formatters.formatDateTime(System.currentTimeMillis(), df)}", cols)
+      lines += separator(cols)
+      lines += formatRow("Fondo inicial:", Formatters.formatMoney(audit.openingCashCents, sym), cols)
+      lines += formatRow("Ventas (${audit.salesCount}):", Formatters.formatMoney(audit.salesTotalCents, sym), cols)
+      if (audit.returnsTotalCents > 0L) {
+        lines += formatRow("Devoluciones:", Formatters.formatMoney(-audit.returnsTotalCents, sym, includeSign = true), cols)
+      }
+      lines += formatRow("Gastos (${audit.expensesCount}):", Formatters.formatMoney(audit.expensesTotalCents, sym), cols)
+      lines += separator(cols)
+      lines += formatRow("Efectivo esp.:", Formatters.formatMoney(audit.expectedCashCents, sym), cols)
+      lines += formatRow("Efectivo cont.:", Formatters.formatMoney(countedCashCents, sym), cols)
+      lines += formatRow("Dif. efectivo:", Formatters.formatMoney(countedCashCents - audit.expectedCashCents, sym, includeSign = true), cols)
+      lines += formatRow("Transf. esp.:", Formatters.formatMoney(audit.expectedTransferCents, sym), cols)
+      lines += formatRow("Transf. verif.:", Formatters.formatMoney(countedTransferCents, sym), cols)
+      lines += formatRow("Dif. transf.:", Formatters.formatMoney(countedTransferCents - audit.expectedTransferCents, sym, includeSign = true), cols)
+      var stockDiffCents = 0L
+      val diffLines = audit.inventory.mapNotNull { line ->
+        val real = countedMap[line.productId] ?: line.countedQuantity ?: line.expectedQuantity
+        val d = real - line.expectedQuantity
+        if (abs(d) < 0.0001) return@mapNotNull null
+        val unitVal = if (useCost) line.costPriceCents else line.salePriceCents
+        val cents = (d * unitVal.toDouble()).roundToLong()
+        stockDiffCents += cents
+        Triple(line, d, cents)
+      }
+      val cuadre = evaluateShiftCuadre(
+        cashDiffCents = countedCashCents - audit.expectedCashCents,
+        transferDiffCents = countedTransferCents - audit.expectedTransferCents,
+        stockValueCents = stockDiffCents,
+        valuationMethod = valuationMethod,
+        excessUnits = diffLines.filter { it.second > 0.0001 }.sumOf { it.second },
+      )
+      lines += separator(cols)
+      lines += formatRow("Dif. mercancía:", Formatters.formatMoney(stockDiffCents, sym, includeSign = true), cols)
+      lines += formatRow("BALANCE NETO:", Formatters.formatMoney(cuadre.netBalanceCents, sym, includeSign = true), cols)
+      val statusTxt = when (cuadre.status) {
+        ShiftCuadreStatus.EXACT -> "CUADRE EXACTO"
+        ShiftCuadreStatus.COMPENSATED -> "COMPENSADO"
+        ShiftCuadreStatus.DISCREPANCY -> if (cuadre.netBalanceCents < 0L) "FALTANTE" else "SOBRANTE"
+      }
+      lines += "Estado: $statusTxt"
+      if (diffLines.isNotEmpty()) {
+        lines += separator(cols)
+        lines += "PRODUCTOS CON DIFERENCIA:"
+        diffLines.forEach { (line, delta, cents) ->
+          val sign = if (delta > 0) "+" else ""
+          lines += wrapLine("${line.code} ${line.name}", cols)
+          lines += formatRow("  ${sign}${Formatters.formatQuantity(delta)} u.", Formatters.formatMoney(cents, sym, includeSign = true), cols)
+        }
+      }
+      if (notes.isNotBlank()) {
+        lines += separator(cols)
+        lines += wrapLine("Notas: $notes", cols)
+      }
+      lines += separator(cols)
+      return lines.joinToString("\n")
+    }
+
+    fun closedServerShiftPreview(
+      shift: ServerStoreShiftDto,
+      config: BusinessConfigEntity,
+      paperWidthMm: Int = 58,
+    ): String {
+      val cols = columnsForWidth(paperWidthMm)
+      val sym = config.currencySymbol
+      val df = config.dateFormatPattern
+      val lines = mutableListOf<String>()
+      lines += wrapLine(config.businessName, cols)
+      lines += "CIERRE DE TURNO #${shift.id}"
+      lines += wrapLine("Tienda: ${shift.storeName.ifBlank { "#${shift.storeId}" }}", cols)
+      if (shift.openedBy.isNotBlank()) lines += wrapLine("Abrió: ${shift.openedBy}", cols)
+      if (shift.openedAt > 0L) lines += wrapLine("Abierto: ${Formatters.formatDateTime(shift.openedAt, df)}", cols)
+      shift.closedAt?.let { lines += wrapLine("Cerrado: ${Formatters.formatDateTime(it, df)}", cols) }
+      lines += separator(cols)
+      lines += formatRow("Fondo inicial:", Formatters.formatMoney(shift.openingCashCents, sym), cols)
+      lines += formatRow("Ventas (${shift.salesCount}):", Formatters.formatMoney(shift.salesTotalCents, sym), cols)
+      lines += formatRow("Gastos:", Formatters.formatMoney(shift.expensesTotalCents, sym), cols)
+      lines += formatRow("Efectivo esp.:", Formatters.formatMoney(shift.expectedCashCents, sym), cols)
+      shift.countedCashCents?.let { c ->
+        lines += formatRow("Efectivo cont.:", Formatters.formatMoney(c, sym), cols)
+        lines += formatRow("Dif. efectivo:", Formatters.formatMoney(c - shift.expectedCashCents, sym, includeSign = true), cols)
+      }
+      lines += formatRow("Transf. esp.:", Formatters.formatMoney(shift.expectedTransferCents, sym), cols)
+      shift.countedTransferCents?.let { t ->
+        lines += formatRow("Transf. cont.:", Formatters.formatMoney(t, sym), cols)
+        lines += formatRow("Dif. transf.:", Formatters.formatMoney(t - shift.expectedTransferCents, sym, includeSign = true), cols)
+      }
+      if (shift.notes.isNotBlank()) {
+        lines += separator(cols)
+        lines += wrapLine("Notas: ${shift.notes}", cols)
+      }
+      lines += separator(cols)
+      return lines.joinToString("\n")
+    }
   }
 
   suspend fun printText(lines: List<String>): Result<Unit> = withContext(Dispatchers.IO) {
@@ -882,6 +1043,52 @@ class TicketPrinter(
     }
   }
 
+  suspend fun printTransfer(
+    assignment: ServerAssignmentDto,
+    stores: List<ServerStoreDto>,
+    products: List<ProductEntity>,
+    config: BusinessConfigEntity,
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val lines = transferPreview(assignment, stores, products, config, paperWidthMm).lines() + " "
+      send(lines)
+    }
+  }
+
+  suspend fun printServerShiftAudit(
+    audit: ServerShiftAuditPreviewDto,
+    countedCashCents: Long,
+    countedTransferCents: Long,
+    countedMap: Map<Long, Double>,
+    notes: String,
+    valuationMethod: String,
+    config: BusinessConfigEntity,
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val lines = serverShiftAuditPreview(
+        audit = audit,
+        countedCashCents = countedCashCents,
+        countedTransferCents = countedTransferCents,
+        countedMap = countedMap,
+        notes = notes,
+        valuationMethod = valuationMethod,
+        config = config,
+        paperWidthMm = paperWidthMm,
+      ).lines() + " "
+      send(lines)
+    }
+  }
+
+  suspend fun printClosedServerShift(
+    shift: ServerStoreShiftDto,
+    config: BusinessConfigEntity,
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val lines = closedServerShiftPreview(shift, config, paperWidthMm).lines() + " "
+      send(lines)
+    }
+  }
+
   private fun initPrinter(out: OutputStream, codePageEncoding: PrinterTextEncoding) {
     out.write(byteArrayOf(0x1B, 0x40)) // ESC @ init
     out.write(byteArrayOf(0x1C, 0x2E)) // FS . cancela modo chino multibyte (causante de comer tildes/ñ)
@@ -895,25 +1102,58 @@ class TicketPrinter(
     out.write(byteArrayOf(0x1B, 0x64, 0x02)) // ESC d 2 - avanzar 2 líneas
     out.write(byteArrayOf(0x1D, 0x56, 0x42, 0x00)) // GS V B - corte parcial
     out.flush()
+    // Pequeña espera para vaciar buffer RFCOMM antes de cerrar el socket en impresoras térmicas portátiles
+    Thread.sleep(280L)
   }
 
-  private suspend fun sendMultiEncodingTest(config: BusinessConfigEntity) {
+  private fun openConnectedSocket(): BluetoothSocket {
     val address = macAddress?.takeIf { it.isNotBlank() }
       ?: throw IllegalStateException("Configura una impresora en Ajustes.")
     val adapter = BluetoothAdapter.getDefaultAdapter()
       ?: throw IllegalStateException("Este dispositivo no tiene Bluetooth.")
-    val device: BluetoothDevice = adapter.getRemoteDevice(address)
-    val socket: BluetoothSocket = try {
-      device.createRfcommSocketToServiceRecord(SPP_UUID)
-    } catch (se: SecurityException) {
-      throw IllegalStateException("Falta el permiso de Bluetooth (Dispositivos cercanos) para imprimir.", se)
+    if (!adapter.isEnabled) {
+      throw IllegalStateException("El Bluetooth está apagado. Enciéndelo e inténtalo de nuevo.")
     }
+    val device: BluetoothDevice = adapter.getRemoteDevice(address)
     try {
+      adapter.cancelDiscovery()
+    } catch (se: SecurityException) {
+      throw IllegalStateException("Falta el permiso de Dispositivos cercanos (Bluetooth) para imprimir.", se)
+    }
+
+    val creators: List<() -> BluetoothSocket> = listOf(
+      { device.createRfcommSocketToServiceRecord(SPP_UUID) },
+      { device.createInsecureRfcommSocketToServiceRecord(SPP_UUID) },
+      {
+        val method = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+        method.invoke(device, 1) as BluetoothSocket
+      },
+    )
+
+    var lastFailure: Throwable? = null
+    for (createSocket in creators) {
+      var candidate: BluetoothSocket? = null
       try {
-        withTimeout(5_000L) { socket.connect() }
+        candidate = createSocket()
+        candidate.connect()
+        return candidate
       } catch (se: SecurityException) {
-        throw IllegalStateException("Falta el permiso de Bluetooth (Dispositivos cercanos) para conectar con la impresora.", se)
+        runCatching { candidate?.close() }
+        throw IllegalStateException("Falta el permiso de Dispositivos cercanos (Bluetooth) para conectar con la impresora.", se)
+      } catch (t: Throwable) {
+        lastFailure = t
+        runCatching { candidate?.close() }
       }
+    }
+    throw IllegalStateException(
+      "No se pudo conectar con la impresora Bluetooth. Verifica que esté encendida, con papel y emparejada en Ajustes > Bluetooth.",
+      lastFailure,
+    )
+  }
+
+  private suspend fun sendMultiEncodingTest(config: BusinessConfigEntity) {
+    val socket = openConnectedSocket()
+    try {
       val out: OutputStream = socket.outputStream
       initPrinter(out, encoding)
       testPreview(config, paperWidthMm).lines().flatMap { wrapLine(it, columns) }.forEach { line ->
@@ -960,22 +1200,8 @@ class TicketPrinter(
   }
 
   private suspend fun send(lines: List<String>) {
-    val address = macAddress?.takeIf { it.isNotBlank() }
-      ?: throw IllegalStateException("Configura una impresora en Ajustes.")
-    val adapter = BluetoothAdapter.getDefaultAdapter()
-      ?: throw IllegalStateException("Este dispositivo no tiene Bluetooth.")
-    val device: BluetoothDevice = adapter.getRemoteDevice(address)
-    val socket: BluetoothSocket = try {
-      device.createRfcommSocketToServiceRecord(SPP_UUID)
-    } catch (se: SecurityException) {
-      throw IllegalStateException("Falta el permiso de Bluetooth (Dispositivos cercanos) para imprimir.", se)
-    }
+    val socket = openConnectedSocket()
     try {
-      try {
-        withTimeout(5_000L) { socket.connect() }
-      } catch (se: SecurityException) {
-        throw IllegalStateException("Falta el permiso de Bluetooth (Dispositivos cercanos) para conectar con la impresora.", se)
-      }
       val out: OutputStream = socket.outputStream
       initPrinter(out, encoding)
       lines.flatMap { wrapLine(it, columns) }.forEach { line ->

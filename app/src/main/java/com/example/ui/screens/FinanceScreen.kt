@@ -1,11 +1,8 @@
 package com.example.ui.screens
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
-import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -98,7 +95,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.core.content.ContextCompat
 import com.example.core.Formatters
 import com.example.core.TicketPrinter
 import com.example.data.local.BusinessConfigEntity
@@ -110,6 +106,7 @@ import com.example.data.local.ProductEntity
 import com.example.data.local.PurchaseEntity
 import com.example.data.local.PurchaseWithItems
 import com.example.data.local.WorkShiftEntity
+import com.example.data.remote.ServerStoreDto
 import com.example.ui.AuthGateState
 import com.example.ui.NexoAppState
 import com.example.ui.PurchaseCartEntry
@@ -118,6 +115,7 @@ import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.ClearTextButton
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.StatusPill
+import com.example.ui.components.rememberBluetoothPrintController
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalNexoColors
 import kotlinx.coroutines.launch
@@ -174,6 +172,8 @@ fun FinanceScreen(
     dateMs: Long,
     method: PaymentMethod,
     notes: String,
+    scope: String,
+    storeId: Long?,
     onDone: () -> Unit,
   ) -> Unit,
   onUpdateExpense: (
@@ -295,6 +295,8 @@ private fun SellerShiftExpensesScreen(
     dateMs: Long,
     method: PaymentMethod,
     notes: String,
+    scope: String,
+    storeId: Long?,
     onDone: () -> Unit,
   ) -> Unit,
   onUpdateExpense: (
@@ -436,17 +438,21 @@ private fun SellerShiftExpensesScreen(
       dateFormat = df,
       isBusy = isBusy,
       editingExpense = target,
+      isServerMode = state.isServerMode,
+      isOwner = false,
+      stores = emptyList(),
+      defaultStoreId = state.activeStore?.id,
       onDismiss = {
         showNewExpense = false
         editingExpense = null
       },
-      onConfirm = { category, concept, amount, dateMs, method, notes ->
+      onConfirm = { category, concept, amount, dateMs, method, notes, scope, storeId ->
         if (target != null) {
           onUpdateExpense(target.id, category, concept, amount, dateMs, method, notes) {
             editingExpense = null
           }
         } else {
-          onRecordExpense(category, concept, amount, dateMs, method, notes) { showNewExpense = false }
+          onRecordExpense(category, concept, amount, dateMs, method, notes, scope, storeId) { showNewExpense = false }
         }
       },
     )
@@ -536,7 +542,7 @@ private fun UnifiedFinanceScreen(
   onUpdateProductSalePrice: (Long, Long, (ProductEntity) -> Unit) -> Unit,
   onRecordExpense: (
     category: ExpenseCategory, concept: String, amountCents: Long,
-    dateMs: Long, method: PaymentMethod, notes: String, onDone: () -> Unit,
+    dateMs: Long, method: PaymentMethod, notes: String, scope: String, storeId: Long?, onDone: () -> Unit,
   ) -> Unit,
   onUpdateExpense: (
     expenseId: Long, category: ExpenseCategory, concept: String, amountCents: Long,
@@ -564,8 +570,8 @@ private fun UnifiedFinanceScreen(
   var receiptExpense by remember { mutableStateOf<ExpenseEntity?>(null) }
   var showExpenseHistory by remember { mutableStateOf(false) }
 
-  val availableCategories = remember(state.savedCategories, state.products) {
-    (state.savedCategories + state.products.map { it.category })
+  val availableCategories = remember(state.savedCategories, state.serverCategories, state.products) {
+    (state.savedCategories + state.serverCategories.map { it.name } + state.products.map { it.category })
       .map { it.trim() }
       .filter { it.isNotEmpty() }
       .distinctBy { it.lowercase() }
@@ -839,17 +845,21 @@ private fun UnifiedFinanceScreen(
       dateFormat = df,
       isBusy = isBusy,
       editingExpense = target,
+      isServerMode = state.isServerMode,
+      isOwner = state.isOwner,
+      stores = state.stores.filter { it.isActive },
+      defaultStoreId = state.activeStore?.id,
       onDismiss = {
         showNewExpense = false
         editingExpense = null
       },
-      onConfirm = { category, concept, amount, dateMs, method, notes ->
+      onConfirm = { category, concept, amount, dateMs, method, notes, scope, storeId ->
         if (target != null) {
           onUpdateExpense(target.id, category, concept, amount, dateMs, method, notes) {
             editingExpense = null
           }
         } else {
-          onRecordExpense(category, concept, amount, dateMs, method, notes) { showNewExpense = false }
+          onRecordExpense(category, concept, amount, dateMs, method, notes, scope, storeId) { showNewExpense = false }
         }
       },
     )
@@ -2284,10 +2294,14 @@ private fun ReceiptActionsRow(
   onMessage: (String) -> Unit,
 ) {
   val context = LocalContext.current
-  val btPermissionLauncher = rememberLauncherForActivityResult(
-    ActivityResultContracts.RequestPermission(),
-  ) { granted ->
-    if (granted) onPrintTicket() else onMessage("Permiso de Bluetooth no concedido. No se puede imprimir.")
+  val btController = rememberBluetoothPrintController { permanentlyDenied ->
+    onMessage(
+      if (permanentlyDenied) {
+        "Permiso de Bluetooth desactivado. Actívalo en Ajustes -> Aplicaciones para imprimir."
+      } else {
+        "Permiso de Bluetooth requerido para imprimir."
+      },
+    )
   }
   val savePdfLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("application/pdf"),
@@ -2298,11 +2312,7 @@ private fun ReceiptActionsRow(
   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     OutlinedButton(
       onClick = {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-          ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-        ) {
-          btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-        } else {
+        btController.requestOrRun {
           onPrintTicket()
         }
       },
@@ -2509,6 +2519,8 @@ private fun ExpensesTab(
     Long,
     PaymentMethod,
     String,
+    String,
+    Long?,
     () -> Unit,
   ) -> Unit,
 ) {
@@ -2639,9 +2651,13 @@ private fun ExpensesTab(
       currencySymbol = sym,
       dateFormat = df,
       isBusy = isBusy,
+      isServerMode = state.isServerMode,
+      isOwner = state.isOwner,
+      stores = state.stores.filter { it.isActive },
+      defaultStoreId = state.activeStore?.id,
       onDismiss = { showExpenseDialog = false },
-      onConfirm = { cat, concept, amount, dateMs, method, notes ->
-        onRecordExpense(cat, concept, amount, dateMs, method, notes) {
+      onConfirm = { cat, concept, amount, dateMs, method, notes, scope, storeId ->
+        onRecordExpense(cat, concept, amount, dateMs, method, notes, scope, storeId) {
           showExpenseDialog = false
         }
       },
@@ -2656,8 +2672,12 @@ private fun NewExpenseDialog(
   dateFormat: String,
   isBusy: Boolean,
   editingExpense: ExpenseEntity? = null,
+  isServerMode: Boolean = false,
+  isOwner: Boolean = false,
+  stores: List<ServerStoreDto> = emptyList(),
+  defaultStoreId: Long? = null,
   onDismiss: () -> Unit,
-  onConfirm: (ExpenseCategory, String, Long, Long, PaymentMethod, String) -> Unit,
+  onConfirm: (ExpenseCategory, String, Long, Long, PaymentMethod, String, String, Long?) -> Unit,
 ) {
   val initialCategory = remember(editingExpense?.id) {
     ExpenseCategory.entries.firstOrNull { it.label == editingExpense?.category }
@@ -2678,6 +2698,12 @@ private fun NewExpenseDialog(
   }
   var showDatePicker by remember { mutableStateOf(false) }
   var selectedMethod by remember(editingExpense?.id) { mutableStateOf(initialMethod) }
+  var expenseScope by remember(editingExpense?.id, isOwner, stores) {
+    mutableStateOf(if (isOwner && stores.isEmpty()) "GENERAL" else "STORE")
+  }
+  var selectedStoreId by remember(editingExpense?.id, defaultStoreId, stores) {
+    mutableStateOf(defaultStoreId ?: stores.firstOrNull()?.id)
+  }
   var notes by remember(editingExpense?.id) { mutableStateOf(editingExpense?.notes.orEmpty()) }
   var errorText by remember(editingExpense?.id) { mutableStateOf<String?>(null) }
 
@@ -2739,6 +2765,40 @@ private fun NewExpenseDialog(
           Text("Fecha: ${Formatters.formatDate(expenseDate, dateFormat)}")
         }
 
+        if (isServerMode && isOwner && editingExpense == null) {
+          Text("Alcance del gasto", style = MaterialTheme.typography.labelMedium)
+          Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            FilterChip(
+              selected = expenseScope == "STORE",
+              enabled = stores.isNotEmpty(),
+              onClick = { expenseScope = "STORE"; errorText = null },
+              label = { Text("Gasto de tienda", maxLines = 1, softWrap = false) },
+            )
+            FilterChip(
+              selected = expenseScope == "GENERAL",
+              onClick = { expenseScope = "GENERAL"; errorText = null },
+              label = { Text("Gasto general", maxLines = 1, softWrap = false) },
+            )
+          }
+          if (expenseScope == "STORE" && stores.isNotEmpty()) {
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              stores.forEach { st ->
+                FilterChip(
+                  selected = selectedStoreId == st.id,
+                  onClick = { selectedStoreId = st.id; errorText = null },
+                  label = { Text(st.name, maxLines = 1, softWrap = false) },
+                )
+              }
+            }
+          }
+        }
+
         Row(
           modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
           horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2768,7 +2828,18 @@ private fun NewExpenseDialog(
           when {
             concept.isBlank() -> errorText = "Ingresa el concepto del gasto."
             cents == null || cents <= 0L -> errorText = "Importe inválido."
-            else -> onConfirm(selectedCategory, concept, cents, expenseDate, selectedMethod, notes)
+            isServerMode && isOwner && editingExpense == null && expenseScope == "STORE" && selectedStoreId == null ->
+              errorText = "Selecciona la tienda del gasto."
+            else -> onConfirm(
+              selectedCategory,
+              concept,
+              cents,
+              expenseDate,
+              selectedMethod,
+              notes,
+              expenseScope,
+              if (expenseScope == "STORE") selectedStoreId else null,
+            )
           }
         },
         enabled = !isBusy,

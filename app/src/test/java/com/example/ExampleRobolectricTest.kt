@@ -117,10 +117,10 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("audits_back_button").performClick()
     composeTestRule.waitForIdle()
 
-    // Navigate to Management -> Reports, Settings & Users
+    // Navigate to Management -> Settings & Users (Informes lives in Inicio / Reports screen)
     composeTestRule.onNodeWithTag("nav_management").performClick()
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("mgmt_tab_reports").assertIsDisplayed()
+    assertTrue(composeTestRule.onAllNodesWithTag("mgmt_tab_reports").fetchSemanticsNodes().isEmpty())
     composeTestRule.onNodeWithTag("mgmt_tab_settings").assertIsDisplayed()
     composeTestRule.onNodeWithTag("mgmt_tab_users").performClick()
     composeTestRule.waitForIdle()

@@ -20,12 +20,14 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.AssignmentTurnedIn
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Assessment
+import androidx.compose.material.icons.outlined.AssignmentTurnedIn
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.PointOfSale
@@ -173,6 +175,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
   val purchaseCart by viewModel.purchaseCart.collectAsStateWithLifecycle()
   val lastCompletedSale by viewModel.lastCompletedSale.collectAsStateWithLifecycle()
   val lastCompletedPurchase by viewModel.lastCompletedPurchase.collectAsStateWithLifecycle()
+  val lastCompletedTransfer by viewModel.lastCompletedTransfer.collectAsStateWithLifecycle()
   val activeShift by viewModel.activeShift.collectAsStateWithLifecycle()
   val workShifts by viewModel.workShifts.collectAsStateWithLifecycle()
   val printerMac by viewModel.ticketPrinterMac.collectAsStateWithLifecycle()
@@ -266,6 +269,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
           ServerOnboardingScreen(
             onboardingState = auth,
             serverUsers = state.serverUsers,
+            stores = state.stores,
             isBusy = isBusy,
             onSubmitAccount = viewModel::submitOnboardingAccount,
             onSubmitBusiness = viewModel::submitOnboardingBusiness,
@@ -327,10 +331,15 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
         val visibleNavItems = remember(
           state.isServerMode,
           auth.isSeller,
+          state.isAccountant,
+          state.isOwner,
           auth.permissions,
           state.canSell,
           state.canViewInventoryTab,
           state.canViewFinanceTab,
+          state.canWriteWarehouse,
+          state.canCreateExpense,
+          state.canAuditClosing,
           state.canReadAllReports,
         ) {
           if (!state.isServerMode) {
@@ -356,10 +365,21 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                 val label = if (state.canWriteWarehouse && !state.canCreateExpense) "Entradas" else "Finanzas"
                 add(NavItem(NexoRoutes.FINANCE, label, Icons.Filled.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet, "nav_finance"))
               }
+              if (state.isAccountant && state.canAuditClosing) {
+                add(NavItem(NexoRoutes.SHIFT_CLOSE, "Conteos", Icons.Filled.AssignmentTurnedIn, Icons.Outlined.AssignmentTurnedIn, "nav_shift_close"))
+              }
               if (state.canReadAllReports) {
                 add(NavItem(NexoRoutes.REPORTS, "Informes", Icons.Filled.Assessment, Icons.Outlined.Assessment, "nav_reports"))
               }
-              add(NavItem(NexoRoutes.MANAGEMENT, "Gestión", Icons.Filled.Settings, Icons.Outlined.Settings, "nav_management"))
+              add(
+                NavItem(
+                  NexoRoutes.MANAGEMENT,
+                  if (state.isOwner) "Gestión" else "Ajustes",
+                  Icons.Filled.Settings,
+                  Icons.Outlined.Settings,
+                  "nav_management",
+                )
+              )
             }
           }
         }
@@ -368,12 +388,13 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
           state.isServerMode,
           visibleNavItems,
           state.canCloseSelfShift,
+          state.canAuditClosing,
           state.canReadAllReports,
           auth.isAdmin,
         ) {
           val set = visibleNavItems.map { it.route }.toMutableSet()
           if (state.isServerMode) {
-            if (state.canCloseSelfShift) set.add(NexoRoutes.SHIFT_CLOSE)
+            if (state.canCloseSelfShift || state.canAuditClosing) set.add(NexoRoutes.SHIFT_CLOSE)
             if (state.canReadAllReports || auth.isAdmin) set.add(NexoRoutes.AUDITS)
           } else if (!auth.isSeller) {
             set.add(NexoRoutes.SHIFT_CLOSE)
@@ -512,11 +533,21 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                       inventoryFilterMode = InventoryFilterMode.ALL
                       navigateSingleTop(NexoRoutes.INVENTORY)
                     },
+                    onNavigateToStoresSettings = {
+                      managementSubTab = 0
+                      navigateSingleTop(NexoRoutes.MANAGEMENT)
+                    },
                     onSyncNow = viewModel::syncNow,
+                    onSelectActiveStore = viewModel::selectActiveStore,
                     onOpenServerShift = viewModel::openServerShift,
+                    onOpenGlobalCycle = viewModel::openGlobalCycle,
+                    onCloseGlobalCycle = viewModel::closeGlobalCycle,
                     onPostGlobalClose = viewModel::postGlobalClose,
                     onCreateCashRegister = viewModel::createCashRegister,
                     onAuthorizeUserOnRegister = viewModel::authorizeUserOnRegister,
+                    printerPaperWidthMm = printerPaperWidthMm,
+                    onPrintTransferTicket = viewModel::printTransferTicket,
+                    onMessage = viewModel::notifyMessage,
                     onLogout = viewModel::logout,
                   )
                 }
@@ -556,6 +587,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onProcessSaleReturn = viewModel::processSaleReturn,
                     onPrintPartialCut = viewModel::printPartialCutTicket,
                     onVerifyAdminPassword = viewModel::verifyAdminPassword,
+                    onSelectActiveStore = viewModel::selectActiveStore,
                   )
                 }
 
@@ -589,8 +621,12 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onShareAvailableInventoryPdf = viewModel::shareAvailableInventoryPdf,
                     onPrintAvailableInventoryPdf = viewModel::printAvailableInventoryPdf,
                     onSetProductActive = viewModel::setProductActive,
-                    onPostWarehouseReceipt = viewModel::postWarehouseReceipt,
                     onPostInventoryAssignment = viewModel::postInventoryAssignment,
+                    onPostInventoryTransfer = viewModel::postInventoryTransfer,
+                    onPostInventoryShrinkage = viewModel::postInventoryShrinkage,
+                    lastCompletedTransfer = lastCompletedTransfer,
+                    onDismissTransferReceipt = viewModel::dismissTransferReceipt,
+                    onPrintTransferTicket = viewModel::printTransferTicket,
                     onMessage = viewModel::notifyMessage,
                   )
                   }
@@ -649,7 +685,9 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     ReportsScreen(
                       state = state,
                       isBusy = isBusy,
-                      buildPayload = viewModel::buildReportPayload,
+                      buildPayload = { type, fromMs, toMs, storeId ->
+                        viewModel.buildReportPayload(type, fromMs, toMs, storeId)
+                      },
                       onSharePdf = viewModel::shareReportPdf,
                       onSavePdfToUri = viewModel::saveReportPdfToUri,
                       onPrintPdf = viewModel::printReportPdf,
@@ -663,7 +701,6 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                       state = state,
                       isBusy = isBusy,
                       initialSubTab = managementSubTab,
-                      onOpenReports = { navController.navigate(NexoRoutes.REPORTS) },
                       printerMac = printerMac,
                       printerPaperWidthMm = printerPaperWidthMm,
                       printerEncoding = printerEncoding,
@@ -679,13 +716,18 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                         viewModel.createSellerUser(displayName, username, password, onDone = onDone)
                       },
                       onCreateServerUser = viewModel::createSellerUser,
-                      onUpdateServerUserRole = viewModel::updateServerUserRole,
-                      onUpdateRolePermissions = viewModel::updateRolePermissions,
+                      onUpdateServerUser = viewModel::updateServerUser,
+                      onDeleteServerUser = viewModel::deleteServerUser,
+                      onUploadUserAvatar = viewModel::uploadUserAvatarFromUri,
+                      onCreateStore = viewModel::createStore,
+                      onUpdateStore = viewModel::updateStore,
+                      onDeleteStore = viewModel::deleteStore,
                       onSyncNow = viewModel::syncNow,
                       onDisconnectServer = viewModel::disconnectServer,
                       onCheckAppUpdates = { viewModel.checkAppUpdateIfNeeded(rootContext, forceCheck = true) },
                       onSetUserActive = viewModel::setUserActive,
                       onResetUserPassword = viewModel::resetUserPassword,
+                      onMessage = viewModel::notifyMessage,
                       onLogout = viewModel::logout,
                     )
                   }
@@ -721,7 +763,9 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                       scannedProduct = scannedCloseProduct,
                       onClearScannedProduct = viewModel::clearScannedCloseProduct,
                       onScanResult = viewModel::handleHardwareScan,
-                      onRecordExpense = viewModel::recordExpense,
+                      onRecordExpense = { cat, concept, amount, dateMs, method, notes, onDone ->
+                        viewModel.recordExpense(cat, concept, amount, dateMs, method, notes, onDone = onDone)
+                      },
                       onAdjustStock = viewModel::adjustStock,
                       onRecordWriteOff = viewModel::recordShiftWriteOff,
                       onDownloadPdf = viewModel::saveShiftPdfToUri,
@@ -730,6 +774,17 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                       onReopenShift = viewModel::reopenLastShift,
                       onPrintTicket = viewModel::printShiftTicket,
                       onSharePdf = viewModel::shareShiftPdf,
+                      onCloseCurrentStoreShift = viewModel::closeCurrentStoreShift,
+                      onLoadShiftAuditPreview = viewModel::loadShiftAuditPreview,
+                      onFinalizeShiftCount = viewModel::finalizeShiftCount,
+                      onSyncNow = viewModel::syncNow,
+                      onPostShrinkage = viewModel::postInventoryShrinkage,
+                      onRecordServerShiftExpense = { cat, concept, amount, dateMs, method, notes, storeId, onDone ->
+                        viewModel.recordExpense(cat, concept, amount, dateMs, method, notes, scope = "STORE", storeId = storeId, onDone = onDone)
+                      },
+                      onPrintServerShiftTicket = viewModel::printServerShiftTicket,
+                      onPrintClosedServerShiftTicket = viewModel::printClosedServerShiftTicket,
+                      onMessage = viewModel::notifyMessage,
                     )
                   }
                 }

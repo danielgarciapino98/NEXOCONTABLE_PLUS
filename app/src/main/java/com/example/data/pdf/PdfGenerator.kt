@@ -30,7 +30,14 @@ import com.example.data.local.PaymentMethod
 import com.example.data.local.ProductEntity
 import com.example.data.local.PurchaseWithItems
 import com.example.data.local.SaleWithItems
+import com.example.data.local.UserAccountEntity
 import com.example.data.local.WorkShiftEntity
+import com.example.data.remote.ServerExpenseDto
+import com.example.data.remote.ServerSaleDto
+import com.example.data.remote.ServerStoreDto
+import com.example.data.remote.ServerStoreInventoryItemDto
+import com.example.data.remote.ServerStoreShiftDto
+import com.example.data.remote.ServerUserDto
 import com.example.data.repository.CashSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -49,6 +56,7 @@ enum class ReportType(val title: String, val subtitle: String) {
   MOVEMENTS("Movimientos de Productos", "Auditoría cronológica de entradas, salidas y ajustes"),
   CASH("Informe de Caja", "Flujo de efectivo, canales de cobro y saldo disponible"),
   FINANCIAL_SUMMARY("Resumen Financiero", "Consolidado integral de ventas, compras, gastos, caja y utilidad"),
+  WORKER_PERFORMANCE("Desempeño de Vendedores", "Ventas por trabajador, devoluciones y faltantes o sobrantes en cuadres"),
 }
 
 data class ReportKpi(
@@ -75,6 +83,7 @@ data class ReportPayload(
   val columnWeights: List<Float>,
   val rows: List<List<String>>,
   val footnote: String = "",
+  val storeLabel: String? = null,
 )
 
 class PdfGenerator(private val context: Context) {
@@ -671,9 +680,10 @@ class PdfGenerator(private val context: Context) {
       }
       pCanvas.drawText("${payload.config.businessName.take(36)} (${payload.config.currencyCode})", textLeft, 33f, titlePaint)
       pCanvas.drawText("${payload.type.title}  •  ${payload.type.subtitle}", textLeft, 52f, subWhitePaint)
-      val periodStr = "Período: ${Formatters.formatDate(payload.fromMs, payload.config.dateFormatPattern)} al ${Formatters.formatDate(payload.toMs, payload.config.dateFormatPattern)}"
+      val scopePrefix = payload.storeLabel?.takeIf { it.isNotBlank() }?.let { "Ámbito: $it   |   " }.orEmpty()
+      val periodStr = "${scopePrefix}Período: ${Formatters.formatDate(payload.fromMs, payload.config.dateFormatPattern)} al ${Formatters.formatDate(payload.toMs, payload.config.dateFormatPattern)}"
       val metaStr = "$periodStr   |   Generado: ${Formatters.formatDateTime(System.currentTimeMillis(), payload.config.dateFormatPattern)}"
-      pCanvas.drawText(metaStr, textLeft, 70f, subWhitePaint)
+      pCanvas.drawText(metaStr.take(92), textLeft, 70f, subWhitePaint)
 
       pCanvas.drawText(
         "Nexo Contable Pro • Herramienta de control interno administrativo (no fiscal) • Pág. $pNum",
@@ -858,22 +868,63 @@ class PdfGenerator(private val context: Context) {
     movements: List<InventoryMovementEntity>,
     cashMovements: List<CashMovementEntity>,
     cashSummaryAllTime: CashSummary,
+    storeIdFilter: Long? = null,
+    storeLabel: String? = null,
+    serverSales: List<ServerSaleDto> = emptyList(),
+    serverExpenses: List<ServerExpenseDto> = emptyList(),
+    serverShifts: List<ServerStoreShiftDto> = emptyList(),
+    workShifts: List<WorkShiftEntity> = emptyList(),
+    users: List<UserAccountEntity> = emptyList(),
+    serverUsers: List<ServerUserDto> = emptyList(),
+    storeInventoryItems: List<ServerStoreInventoryItemDto> = emptyList(),
+    stores: List<ServerStoreDto> = emptyList(),
   ): ReportPayload {
     val sym = config.currencySymbol
     val df = config.dateFormatPattern
     val useCostValuation = config.inventoryValuationMethod == "COST_PRICE"
     fun unitValue(p: ProductEntity): Long = if (useCostValuation) p.costPriceCents else p.salePriceCents
-    val salesInRange = sales.filter { it.sale.timestamp in fromMs..toMs }
-    val purchasesInRange = purchases.filter { it.purchase.purchaseDate in fromMs..toMs }
-    val expensesInRange = expenses.filter { it.expenseDate in fromMs..toMs }
-    val movementsInRange = movements.filter { it.timestamp in fromMs..toMs }
-    val cashInRange = cashMovements.filter { it.timestamp in fromMs..toMs }
+
+    val serverSaleById = serverSales.associateBy { it.id }
+    val serverSaleByReceipt = serverSales.associateBy { it.receiptNumber }
+    val serverExpenseById = serverExpenses.associateBy { it.id }
+
+    val scopedSalesAll = if (storeIdFilter == null) {
+      sales
+    } else {
+      sales.filter { s ->
+        val srv = serverSaleById[s.sale.id] ?: serverSaleByReceipt[s.sale.receiptNumber]
+        srv?.storeId == storeIdFilter
+      }
+    }
+    val scopedExpensesAll = if (storeIdFilter == null) {
+      expenses
+    } else {
+      expenses.filter { e ->
+        val srv = serverExpenseById[e.id]
+        srv?.storeId == storeIdFilter
+      }
+    }
+    val scopedPurchasesAll = if (storeIdFilter == null) purchases else emptyList()
+
+    val salesInRange = scopedSalesAll.filter { it.sale.timestamp in fromMs..toMs }
+    val purchasesInRange = scopedPurchasesAll.filter { it.purchase.purchaseDate in fromMs..toMs }
+    val expensesInRange = scopedExpensesAll.filter { it.expenseDate in fromMs..toMs }
+    val movementsInRange = if (storeIdFilter == null) {
+      movements.filter { it.timestamp in fromMs..toMs }
+    } else {
+      emptyList()
+    }
+    val cashInRange = if (storeIdFilter == null) {
+      cashMovements.filter { it.timestamp in fromMs..toMs }
+    } else {
+      emptyList()
+    }
 
     val totalSales = salesInRange.sumOf { it.sale.netTotalCents }
     val totalCogs = salesInRange.sumOf { it.sale.netCostCents }
     val grossProfit = salesInRange.sumOf { it.sale.netGrossProfitCents }
     val totalPurchases = purchasesInRange.sumOf { it.purchase.totalCents }
-    val accountsPayableAll = purchases.filter { !it.purchase.isPaid }.sumOf { it.purchase.totalCents }
+    val accountsPayableAll = scopedPurchasesAll.filter { !it.purchase.isPaid }.sumOf { it.purchase.totalCents }
     val totalExpenses = expensesInRange.sumOf { it.amountCents }
     val netOperatingProfit = grossProfit - totalExpenses
     val hasReturnedSalesInRange = salesInRange.any { it.sale.hasReturns }
@@ -882,12 +933,63 @@ class PdfGenerator(private val context: Context) {
     val transferSalesInRange = salesInRange.filter { it.sale.paymentMethod == PaymentMethod.TRANSFER.label }.sumOf { it.sale.netTotalCents }
     val transfermovilSalesInRange = salesInRange.filter { it.sale.paymentMethod == PaymentMethod.TRANSFERMOVIL.label }.sumOf { it.sale.netTotalCents }
 
+    val effectiveCashSummary = if (storeIdFilter == null) {
+      cashSummaryAllTime
+    } else {
+      val storeAllCashSales = scopedSalesAll.filter { it.sale.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.sale.netTotalCents }
+      val storeAllBankSales = scopedSalesAll.filter {
+        it.sale.paymentMethod == PaymentMethod.TRANSFER.label || it.sale.paymentMethod == PaymentMethod.TRANSFERMOVIL.label
+      }.sumOf { it.sale.netTotalCents }
+      val storeAllCardSales = scopedSalesAll.filter { it.sale.paymentMethod == PaymentMethod.CARD.label }.sumOf { it.sale.netTotalCents }
+      val storeCashExpenses = scopedExpensesAll.filter { it.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.amountCents }
+      val storeBankExpenses = scopedExpensesAll.filter { it.paymentMethod != PaymentMethod.CASH.label }.sumOf { it.amountCents }
+      val storeOpening = serverShifts.filter { it.storeId == storeIdFilter }.maxByOrNull { it.openedAt }?.openingCashCents ?: 0L
+      val storePhys = (storeOpening + storeAllCashSales - storeCashExpenses)
+      val storeBank = (storeAllBankSales - storeBankExpenses)
+      val storeBalance = stores.firstOrNull { it.id == storeIdFilter }?.currentBalanceCents ?: (storePhys + storeBank + storeAllCardSales)
+      CashSummary(
+        initialBalanceCents = storeOpening,
+        collectedSalesCents = storeAllCashSales + storeAllBankSales + storeAllCardSales,
+        manualInflowsCents = 0L,
+        purchasePaymentsCents = 0L,
+        expensesCents = storeCashExpenses + storeBankExpenses,
+        manualOutflowsCents = 0L,
+        physicalCashBalanceCents = storePhys,
+        bankTransferBalanceCents = storeBank,
+        cardBalanceCents = storeAllCardSales,
+      )
+    }
+
+    val productById = products.associateBy { it.id }
+    val effectiveProducts: List<ProductEntity> = if (storeIdFilter == null) {
+      products
+    } else {
+      storeInventoryItems
+        .filter { it.storeId == storeIdFilter }
+        .map { item ->
+          val base = productById[item.productId]
+          ProductEntity(
+            id = item.productId,
+            code = item.code.ifBlank { base?.code.orEmpty() },
+            name = item.name.ifBlank { base?.name ?: "#${item.productId}" },
+            description = base?.description.orEmpty(),
+            category = item.category.ifBlank { base?.category ?: "General" },
+            costPriceCents = base?.costPriceCents ?: 0L,
+            salePriceCents = if (item.salePriceCents > 0L) item.salePriceCents else (base?.salePriceCents ?: 0L),
+            stock = item.quantity,
+            minStock = if (item.minStock > 0.0) item.minStock else (base?.minStock ?: 0.0),
+            isActive = base?.isActive ?: true,
+          )
+        }
+    }
+
     return when (type) {
       ReportType.SALES -> ReportPayload(
         type = type,
         config = config,
         fromMs = fromMs,
         toMs = toMs,
+        storeLabel = storeLabel,
         kpis = listOf(
           ReportKpi("Ventas Netas", Formatters.formatMoney(totalSales, sym), blueColor),
           ReportKpi("Costo de Mercancía", Formatters.formatMoney(totalCogs, sym), slateColor),
@@ -921,6 +1023,7 @@ class PdfGenerator(private val context: Context) {
         config = config,
         fromMs = fromMs,
         toMs = toMs,
+        storeLabel = storeLabel,
         kpis = listOf(
           ReportKpi("Total Compras", Formatters.formatMoney(totalPurchases, sym), blueColor),
           ReportKpi("Compras Pagadas", Formatters.formatMoney(purchasesInRange.filter { it.purchase.isPaid }.sumOf { it.purchase.totalCents }, sym), greenColor),
@@ -940,6 +1043,7 @@ class PdfGenerator(private val context: Context) {
             Formatters.formatMoney(it.purchase.totalCents, sym),
           )
         },
+        footnote = if (storeIdFilter != null) "Las entradas de inventario se registran al Almacén General (visibles en ámbito Global)." else "",
       )
 
       ReportType.EXPENSES -> {
@@ -951,6 +1055,7 @@ class PdfGenerator(private val context: Context) {
           config = config,
           fromMs = fromMs,
           toMs = toMs,
+          storeLabel = storeLabel,
           kpis = listOf(
             ReportKpi("Total Gastos", Formatters.formatMoney(totalExpenses, sym), redColor),
             ReportKpi("Registros", "${expensesInRange.size}", navyColor),
@@ -978,6 +1083,7 @@ class PdfGenerator(private val context: Context) {
         config = config,
         fromMs = fromMs,
         toMs = toMs,
+        storeLabel = storeLabel,
         kpis = listOf(
           ReportKpi("Ventas Netas", Formatters.formatMoney(totalSales, sym), blueColor),
           ReportKpi("Costo Mercancía", Formatters.formatMoney(totalCogs, sym), slateColor),
@@ -1004,16 +1110,17 @@ class PdfGenerator(private val context: Context) {
       )
 
       ReportType.INVENTORY -> {
-        val totalVal = products.sumOf { (it.stock.coerceAtLeast(0.0) * unitValue(it).toDouble()).toLong() }
-        val lowCount = products.count { it.stock <= it.minStock }
+        val totalVal = effectiveProducts.sumOf { (it.stock.coerceAtLeast(0.0) * unitValue(it).toDouble()).toLong() }
+        val lowCount = effectiveProducts.count { it.stock <= it.minStock }
         val valueLabel = if (useCostValuation) "Valor al Costo" else "Valor a Precio de Venta"
         ReportPayload(
           type = type,
           config = config,
           fromMs = fromMs,
           toMs = toMs,
+          storeLabel = storeLabel,
           kpis = listOf(
-            ReportKpi("Total Productos", "${products.size}", navyColor),
+            ReportKpi("Total Productos", "${effectiveProducts.size}", navyColor),
             ReportKpi("Stock Bajo", "$lowCount", if (lowCount > 0) redColor else greenColor),
             ReportKpi(valueLabel, Formatters.formatMoney(totalVal, sym), blueColor),
           ),
@@ -1021,7 +1128,7 @@ class PdfGenerator(private val context: Context) {
           chartBars = emptyList(),
           columns = listOf("Código", "Producto", "Categoría", "Stock", valueLabel),
           columnWeights = listOf(0.9f, 1.8f, 1.1f, 0.8f, 1.1f),
-          rows = products.map { p ->
+          rows = effectiveProducts.map { p ->
             val v = (p.stock.coerceAtLeast(0.0) * unitValue(p).toDouble()).toLong()
             listOf(
               p.code,
@@ -1039,6 +1146,7 @@ class PdfGenerator(private val context: Context) {
         config = config,
         fromMs = fromMs,
         toMs = toMs,
+        storeLabel = storeLabel,
         kpis = listOf(
           ReportKpi("Total Movimientos", "${movementsInRange.size}", navyColor),
           ReportKpi("Entradas", "${movementsInRange.count { it.quantityDelta > 0 }}", greenColor),
@@ -1061,31 +1169,18 @@ class PdfGenerator(private val context: Context) {
       )
 
       ReportType.CASH -> {
-        val periodIn = cashInRange.filter { it.isIncome }.sumOf { it.amountCents }
-        val periodOut = cashInRange.filter { !it.isIncome }.sumOf { it.amountCents }
-        ReportPayload(
-          type = type,
-          config = config,
-          fromMs = fromMs,
-          toMs = toMs,
-          kpis = listOf(
-            ReportKpi("Efectivo Físico Actual", Formatters.formatMoney(cashSummaryAllTime.physicalCashBalanceCents, sym), if (cashSummaryAllTime.physicalCashBalanceCents >= 0L) greenColor else redColor),
-            ReportKpi("Bancos / Transfermóvil", Formatters.formatMoney(cashSummaryAllTime.bankTransferBalanceCents, sym), blueColor),
-            ReportKpi("Cobros Tarjeta (Actual)", Formatters.formatMoney(cashSummaryAllTime.cardBalanceCents, sym), navyColor),
-            ReportKpi("Saldo Total Disponible", Formatters.formatMoney(cashSummaryAllTime.availableBalanceCents, sym), if (cashSummaryAllTime.availableBalanceCents >= 0L) greenColor else redColor),
-            ReportKpi("Entradas Período", Formatters.formatMoney(periodIn, sym), greenColor),
-            ReportKpi("Salidas Período", Formatters.formatMoney(periodOut, sym), redColor),
-          ),
-          chartTitle = "Saldo por Canal y Flujo del Período",
-          chartBars = listOf(
-            ReportChartBar("Efectivo Fís.", cashSummaryAllTime.physicalCashBalanceCents.coerceAtLeast(0L), greenColor),
-            ReportChartBar("Bancos/TM", cashSummaryAllTime.bankTransferBalanceCents.coerceAtLeast(0L), blueColor),
-            ReportChartBar("Entradas Per.", periodIn, navyColor),
-            ReportChartBar("Salidas Per.", periodOut, redColor),
-          ),
-          columns = listOf("Fecha", "Tipo", "Canal", "Descripción", "Monto"),
-          columnWeights = listOf(1.1f, 1.0f, 0.9f, 1.9f, 1.0f),
-          rows = cashInRange.map { c ->
+        val periodIn = if (storeIdFilter == null) {
+          cashInRange.filter { it.isIncome }.sumOf { it.amountCents }
+        } else {
+          totalSales
+        }
+        val periodOut = if (storeIdFilter == null) {
+          cashInRange.filter { !it.isIncome }.sumOf { it.amountCents }
+        } else {
+          totalExpenses
+        }
+        val cashRows = if (storeIdFilter == null) {
+          cashInRange.map { c ->
             val signed = if (c.isIncome) c.amountCents else -c.amountCents
             listOf(
               Formatters.formatDateTime(c.timestamp, df),
@@ -1094,26 +1189,72 @@ class PdfGenerator(private val context: Context) {
               c.description,
               Formatters.formatMoney(signed, sym, includeSign = true),
             )
-          },
-          footnote = "Ventas del período: Efectivo ${Formatters.formatMoney(cashSalesInRange, sym)} | Transfermóvil ${Formatters.formatMoney(transfermovilSalesInRange, sym)} | Transferencia ${Formatters.formatMoney(transferSalesInRange, sym)}",
-        )
-      }
-
-      ReportType.FINANCIAL_SUMMARY -> {
-        val invVal = products.sumOf { (it.stock.coerceAtLeast(0.0) * unitValue(it).toDouble()).toLong() }
+          }
+        } else {
+          val sRows = salesInRange.map { s ->
+            listOf(
+              Formatters.formatDateTime(s.sale.timestamp, df),
+              "Venta",
+              s.sale.paymentMethod,
+              "Ticket ${s.sale.receiptNumber}",
+              Formatters.formatMoney(s.sale.netTotalCents, sym, includeSign = true),
+            )
+          }
+          val eRows = expensesInRange.map { e ->
+            listOf(
+              Formatters.formatDate(e.expenseDate, df),
+              "Gasto",
+              e.paymentMethod,
+              e.concept,
+              Formatters.formatMoney(-e.amountCents, sym, includeSign = true),
+            )
+          }
+          sRows + eRows
+        }
         ReportPayload(
           type = type,
           config = config,
           fromMs = fromMs,
           toMs = toMs,
+          storeLabel = storeLabel,
+          kpis = listOf(
+            ReportKpi("Efectivo Físico Actual", Formatters.formatMoney(effectiveCashSummary.physicalCashBalanceCents, sym), if (effectiveCashSummary.physicalCashBalanceCents >= 0L) greenColor else redColor),
+            ReportKpi("Bancos / Transfermóvil", Formatters.formatMoney(effectiveCashSummary.bankTransferBalanceCents, sym), blueColor),
+            ReportKpi("Cobros Tarjeta (Actual)", Formatters.formatMoney(effectiveCashSummary.cardBalanceCents, sym), navyColor),
+            ReportKpi("Saldo Total Disponible", Formatters.formatMoney(effectiveCashSummary.availableBalanceCents, sym), if (effectiveCashSummary.availableBalanceCents >= 0L) greenColor else redColor),
+            ReportKpi("Entradas Período", Formatters.formatMoney(periodIn, sym), greenColor),
+            ReportKpi("Salidas Período", Formatters.formatMoney(periodOut, sym), redColor),
+          ),
+          chartTitle = "Saldo por Canal y Flujo del Período",
+          chartBars = listOf(
+            ReportChartBar("Efectivo Fís.", effectiveCashSummary.physicalCashBalanceCents.coerceAtLeast(0L), greenColor),
+            ReportChartBar("Bancos/TM", effectiveCashSummary.bankTransferBalanceCents.coerceAtLeast(0L), blueColor),
+            ReportChartBar("Entradas Per.", periodIn, navyColor),
+            ReportChartBar("Salidas Per.", periodOut, redColor),
+          ),
+          columns = listOf("Fecha", "Tipo", "Canal", "Descripción", "Monto"),
+          columnWeights = listOf(1.1f, 1.0f, 0.9f, 1.9f, 1.0f),
+          rows = cashRows,
+          footnote = "Ventas del período: Efectivo ${Formatters.formatMoney(cashSalesInRange, sym)} | Transfermóvil ${Formatters.formatMoney(transfermovilSalesInRange, sym)} | Transferencia ${Formatters.formatMoney(transferSalesInRange, sym)}",
+        )
+      }
+
+      ReportType.FINANCIAL_SUMMARY -> {
+        val invVal = effectiveProducts.sumOf { (it.stock.coerceAtLeast(0.0) * unitValue(it).toDouble()).toLong() }
+        ReportPayload(
+          type = type,
+          config = config,
+          fromMs = fromMs,
+          toMs = toMs,
+          storeLabel = storeLabel,
           kpis = listOf(
             ReportKpi("Ventas del Período", Formatters.formatMoney(totalSales, sym), blueColor),
             ReportKpi("Compras del Período", Formatters.formatMoney(totalPurchases, sym), navyColor),
             ReportKpi("Gastos del Período", Formatters.formatMoney(totalExpenses, sym), redColor),
             ReportKpi("Ganancia Estimada", Formatters.formatMoney(netOperatingProfit, sym), if (netOperatingProfit >= 0) greenColor else redColor),
-            ReportKpi("Efectivo Físico Caja", Formatters.formatMoney(cashSummaryAllTime.physicalCashBalanceCents, sym), if (cashSummaryAllTime.physicalCashBalanceCents >= 0L) greenColor else redColor),
-            ReportKpi("Bancos / Transfermóvil", Formatters.formatMoney(cashSummaryAllTime.bankTransferBalanceCents, sym), blueColor),
-            ReportKpi("Saldo Total Fondos", Formatters.formatMoney(cashSummaryAllTime.availableBalanceCents, sym), navyColor),
+            ReportKpi("Efectivo Físico Caja", Formatters.formatMoney(effectiveCashSummary.physicalCashBalanceCents, sym), if (effectiveCashSummary.physicalCashBalanceCents >= 0L) greenColor else redColor),
+            ReportKpi("Bancos / Transfermóvil", Formatters.formatMoney(effectiveCashSummary.bankTransferBalanceCents, sym), blueColor),
+            ReportKpi("Saldo Total Fondos", Formatters.formatMoney(effectiveCashSummary.availableBalanceCents, sym), navyColor),
             ReportKpi("Cuentas por Pagar", Formatters.formatMoney(accountsPayableAll, sym), if (accountsPayableAll > 0L) redColor else greenColor),
           ),
           chartTitle = "Resumen Comparativo del Período",
@@ -1133,16 +1274,127 @@ class PdfGenerator(private val context: Context) {
             listOf("Ganancia Estimada", "Ganancia bruta - Gastos operativos", Formatters.formatMoney(netOperatingProfit, sym)),
             listOf("Compras Registradas", "${purchasesInRange.size} compras a proveedores", Formatters.formatMoney(totalPurchases, sym)),
             listOf("Cuentas por Pagar", "Compras a crédito pendientes de liquidar", Formatters.formatMoney(accountsPayableAll, sym)),
-            listOf("Efectivo Físico en Caja", "Saldo físico acumulado disponible en caja", Formatters.formatMoney(cashSummaryAllTime.physicalCashBalanceCents, sym)),
-            listOf("Bancos / Transfermóvil", "Saldo acumulado en cuentas y Transfermóvil", Formatters.formatMoney(cashSummaryAllTime.bankTransferBalanceCents, sym)),
-            listOf("Cobros con Tarjeta", "Saldo acumulado en canal tarjeta", Formatters.formatMoney(cashSummaryAllTime.cardBalanceCents, sym)),
-            listOf("Total Fondos Disponibles", "Efectivo físico + bancos/Transfermóvil + tarjeta", Formatters.formatMoney(cashSummaryAllTime.availableBalanceCents, sym)),
+            listOf("Efectivo Físico en Caja", "Saldo físico acumulado disponible en caja", Formatters.formatMoney(effectiveCashSummary.physicalCashBalanceCents, sym)),
+            listOf("Bancos / Transfermóvil", "Saldo acumulado en cuentas y Transfermóvil", Formatters.formatMoney(effectiveCashSummary.bankTransferBalanceCents, sym)),
+            listOf("Cobros con Tarjeta", "Saldo acumulado en canal tarjeta", Formatters.formatMoney(effectiveCashSummary.cardBalanceCents, sym)),
+            listOf("Total Fondos Disponibles", "Efectivo físico + bancos/Transfermóvil + tarjeta", Formatters.formatMoney(effectiveCashSummary.availableBalanceCents, sym)),
             listOf(
               "Valor de Inventario",
-              "${products.size} productos " + if (useCostValuation) "al costo promedio" else "a precio de venta",
+              "${effectiveProducts.size} productos " + if (useCostValuation) "al costo promedio" else "a precio de venta",
               Formatters.formatMoney(invVal, sym),
             ),
           ),
+        )
+      }
+
+      ReportType.WORKER_PERFORMANCE -> {
+        val displayMap = buildMap<String, String> {
+          users.forEach { u ->
+            if (u.username.isNotBlank()) put(u.username.lowercase(), u.displayName.ifBlank { u.username })
+          }
+          serverUsers.forEach { u ->
+            if (u.username.isNotBlank()) put(u.username.lowercase(), u.displayName.ifBlank { u.username })
+          }
+        }
+        fun canonicalWorker(raw: String): String {
+          val clean = raw.trim().ifBlank { "General" }
+          return displayMap[clean.lowercase()] ?: clean
+        }
+        data class WorkerAgg(
+          val name: String,
+          var ticketCount: Int = 0,
+          var netSalesCents: Long = 0L,
+          var returnedCents: Long = 0L,
+          var grossProfitCents: Long = 0L,
+          var shiftDiscrepancyCents: Long = 0L,
+          var countedShiftsCount: Int = 0,
+        )
+        val byWorker = linkedMapOf<String, WorkerAgg>()
+        salesInRange.forEach { s ->
+          val key = canonicalWorker(s.sale.performedBy)
+          val agg = byWorker.getOrPut(key) { WorkerAgg(key) }
+          agg.ticketCount += 1
+          agg.netSalesCents += s.sale.netTotalCents
+          agg.returnedCents += s.sale.returnedCents
+          agg.grossProfitCents += s.sale.netGrossProfitCents
+        }
+        if (serverShifts.isNotEmpty() || stores.isNotEmpty()) {
+          serverShifts
+            .filter { sh ->
+              sh.status.equals("COUNTED", ignoreCase = true) &&
+                (storeIdFilter == null || sh.storeId == storeIdFilter) &&
+                ((sh.closedAt ?: sh.openedAt) in fromMs..toMs || sh.openedAt == 0L)
+            }
+            .forEach { sh ->
+              val key = canonicalWorker(sh.openedBy)
+              val agg = byWorker.getOrPut(key) { WorkerAgg(key) }
+              val cashDiff = (sh.countedCashCents ?: sh.expectedCashCents) - sh.expectedCashCents
+              val transDiff = (sh.countedTransferCents ?: sh.expectedTransferCents) - sh.expectedTransferCents
+              agg.shiftDiscrepancyCents += (cashDiff + transDiff)
+              agg.countedShiftsCount += 1
+            }
+        } else if (storeIdFilter == null) {
+          workShifts
+            .filter { it.closedAt != null && it.closedAt in fromMs..toMs }
+            .forEach { sh ->
+              val key = canonicalWorker(sh.username)
+              val agg = byWorker.getOrPut(key) { WorkerAgg(key) }
+              val expCash = sh.expectedCashCents ?: 0L
+              val netFromJson = runCatching {
+                val obj = JSONObject(sh.summaryJson)
+                if (obj.has("netBalanceCents")) obj.optLong("netBalanceCents")
+                else {
+                  val cDiff = (sh.countedCashCents ?: expCash) - expCash
+                  val tDiff = obj.optLong("transferDiffCents", 0L)
+                  val sDiff = obj.optLong("stockDiffCents", 0L)
+                  cDiff + tDiff + sDiff
+                }
+              }.getOrElse { (sh.countedCashCents ?: expCash) - expCash }
+              agg.shiftDiscrepancyCents += netFromJson
+              agg.countedShiftsCount += 1
+            }
+        }
+        val ranked = byWorker.values.sortedByDescending { it.netSalesCents }
+        val totalDiscrepancy = ranked.sumOf { it.shiftDiscrepancyCents }
+        val totalReturnsWorkers = ranked.sumOf { it.returnedCents }
+        val topSeller = ranked.firstOrNull()
+        ReportPayload(
+          type = type,
+          config = config,
+          fromMs = fromMs,
+          toMs = toMs,
+          storeLabel = storeLabel,
+          kpis = listOf(
+            ReportKpi("Trabajadores Activos", "${ranked.size}", navyColor),
+            ReportKpi("Ventas Netas Equipo", Formatters.formatMoney(totalSales, sym), blueColor),
+            ReportKpi("Devoluciones Totales", Formatters.formatMoney(totalReturnsWorkers, sym), if (totalReturnsWorkers > 0L) redColor else slateColor),
+            ReportKpi(
+              "Saldo Falt./Sobr.",
+              Formatters.formatMoney(totalDiscrepancy, sym, includeSign = true),
+              if (totalDiscrepancy < 0L) redColor else greenColor,
+            ),
+          ),
+          chartTitle = topSeller?.let { "Ventas por Vendedor (Top: ${it.name})" } ?: "Ventas por Vendedor",
+          chartBars = ranked.take(6).map { w ->
+            ReportChartBar(w.name.take(12), w.netSalesCents.coerceAtLeast(0L), blueColor)
+          },
+          columns = listOf("Trabajador", "Tickets", "Ventas Netas", "Devoluc.", "Falt./Sobr."),
+          columnWeights = listOf(1.6f, 0.7f, 1.1f, 1.0f, 1.1f),
+          rows = ranked.map { w ->
+            val discText = if (w.countedShiftsCount == 0 && w.shiftDiscrepancyCents == 0L) {
+              "Sin cierres"
+            } else {
+              Formatters.formatMoney(w.shiftDiscrepancyCents, sym, includeSign = true)
+            }
+            listOf(
+              w.name,
+              "${w.ticketCount}",
+              Formatters.formatMoney(w.netSalesCents, sym),
+              Formatters.formatMoney(w.returnedCents, sym),
+              discText,
+            )
+          },
+          footnote = "Falt./Sobr. negativo indica faltante; positivo indica sobrante en arqueos cerrados.",
         )
       }
     }

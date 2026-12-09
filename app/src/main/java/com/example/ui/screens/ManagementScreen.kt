@@ -3,9 +3,10 @@ package com.example.ui.screens
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
 import android.content.Context
-import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
@@ -30,16 +31,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
-import androidx.compose.material.icons.outlined.Assessment
+import androidx.compose.material.icons.outlined.AddBusiness
+import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -47,12 +51,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -74,7 +78,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -83,22 +86,23 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
-import com.example.core.Formatters
 import com.example.core.LegalContent
-import com.example.core.TicketPrinter
-import com.example.core.ServerUiLabels
 import com.example.core.SUPPORTED_CURRENCIES
 import com.example.core.SUPPORTED_DATE_FORMATS
+import com.example.core.ServerUiLabels
+import com.example.core.TicketPrinter
 import com.example.data.local.PrinterTextEncoding
 import com.example.data.remote.ServerConnectionStatus
-import com.example.data.remote.ServerRoleDto
+import com.example.data.remote.ServerStoreDto
 import com.example.data.remote.ServerUserDto
+import com.example.ui.AuthGateState
 import com.example.ui.NexoAppState
 import com.example.ui.components.StatusPill
+import com.example.ui.components.UserAvatar
+import com.example.ui.components.rememberBluetoothPrintController
 import com.example.ui.theme.LocalNexoColors
 
 private enum class MgmtTabKind(val label: String, val tag: String) {
-  REPORTS("Informes", "mgmt_tab_reports"),
   SETTINGS("Configuración", "mgmt_tab_settings"),
   USERS("Usuarios", "mgmt_tab_users"),
 }
@@ -108,7 +112,6 @@ fun ManagementScreen(
   state: NexoAppState,
   isBusy: Boolean,
   initialSubTab: Int,
-  onOpenReports: () -> Unit,
   printerMac: String?,
   printerPaperWidthMm: Int = 58,
   printerEncoding: PrinterTextEncoding = PrinterTextEncoding.PC858,
@@ -130,33 +133,57 @@ fun ManagementScreen(
   ) -> Unit,
   onChangePassword: (currentPwd: String, newPwd: String, onDone: () -> Unit) -> Unit,
   onCreateSeller: (displayName: String, username: String, password: String, onDone: () -> Unit) -> Unit = { _, _, _, cb -> cb() },
-  onCreateServerUser: (displayName: String, username: String, password: String, roleCode: String, onDone: () -> Unit) -> Unit = { d, u, p, _, cb ->
+  onCreateServerUser: (
+    displayName: String,
+    username: String,
+    password: String,
+    roleCode: String,
+    assignedStoreIds: List<Long>,
+    onDone: () -> Unit,
+  ) -> Unit = { d, u, p, _, _, cb ->
     onCreateSeller(d, u, p, cb)
   },
-  onUpdateServerUserRole: (userId: Long, roleCode: String, onDone: () -> Unit) -> Unit = { _, _, cb -> cb() },
-  onUpdateRolePermissions: (roleId: Long, permissions: List<String>, onDone: () -> Unit) -> Unit = { _, _, cb -> cb() },
+  onUpdateServerUser: (
+    userId: Long,
+    displayName: String?,
+    username: String?,
+    roleCode: String?,
+    isActive: Boolean?,
+    assignedStoreIds: List<Long>?,
+    onDone: () -> Unit,
+  ) -> Unit = { _, _, _, _, _, _, cb -> cb() },
+  onDeleteServerUser: (userId: Long, onDone: () -> Unit) -> Unit = { _, cb -> cb() },
+  onUploadUserAvatar: (userId: Long, uri: Uri, onDone: () -> Unit) -> Unit = { _, _, cb -> cb() },
+  onCreateStore: (name: String, code: String, location: String, onDone: () -> Unit) -> Unit = { _, _, _, cb -> cb() },
+  onUpdateStore: (
+    storeId: Long,
+    name: String?,
+    code: String?,
+    location: String?,
+    isActive: Boolean?,
+    onDone: () -> Unit,
+  ) -> Unit = { _, _, _, _, _, cb -> cb() },
+  onDeleteStore: (storeId: Long, onDone: () -> Unit) -> Unit = { _, cb -> cb() },
   onSyncNow: () -> Unit = {},
   onDisconnectServer: () -> Unit = {},
   onCheckAppUpdates: () -> Unit = {},
   onSetUserActive: (userId: Long, active: Boolean) -> Unit = { _, _ -> },
   onResetUserPassword: (userId: Long, newPassword: String, onDone: () -> Unit) -> Unit = { _, _, cb -> cb() },
+  onMessage: (String) -> Unit = {},
   onLogout: () -> Unit,
 ) {
-  val tabs = remember(state.isServerMode, state.canReadAllReports, state.canManageUsers, state.canManageRoles) {
+  val tabs = remember(state.isServerMode, state.canManageUsers) {
     if (!state.isServerMode) {
-      listOf(MgmtTabKind.REPORTS, MgmtTabKind.SETTINGS, MgmtTabKind.USERS)
+      listOf(MgmtTabKind.SETTINGS, MgmtTabKind.USERS)
     } else {
       buildList {
-        if (state.canReadAllReports) add(MgmtTabKind.REPORTS)
         add(MgmtTabKind.SETTINGS)
-        if (state.canManageUsers || state.canManageRoles) add(MgmtTabKind.USERS)
+        if (state.canManageUsers) add(MgmtTabKind.USERS)
       }
     }
   }
   val defaultKind = when {
-    initialSubTab == 3 && MgmtTabKind.USERS in tabs -> MgmtTabKind.USERS
-    initialSubTab == 2 -> MgmtTabKind.SETTINGS
-    initialSubTab == 0 && MgmtTabKind.REPORTS in tabs -> MgmtTabKind.REPORTS
+    (initialSubTab == 1 || initialSubTab == 3) && MgmtTabKind.USERS in tabs -> MgmtTabKind.USERS
     else -> MgmtTabKind.SETTINGS
   }
   var selectedTab by remember(tabs, initialSubTab) {
@@ -180,7 +207,6 @@ fun ManagementScreen(
     }
 
     when (tabs[safeSelected]) {
-      MgmtTabKind.REPORTS -> ReportsOverviewTab(onOpenReports = onOpenReports)
       MgmtTabKind.SETTINGS -> SettingsTab(
         state = state,
         isBusy = isBusy,
@@ -195,9 +221,14 @@ fun ManagementScreen(
         onToggleSystemNotifications = onToggleSystemNotifications,
         onSaveSettings = onSaveSettings,
         onChangePassword = onChangePassword,
+        onUploadUserAvatar = onUploadUserAvatar,
+        onCreateStore = onCreateStore,
+        onUpdateStore = onUpdateStore,
+        onDeleteStore = onDeleteStore,
         onSyncNow = onSyncNow,
         onDisconnectServer = onDisconnectServer,
         onCheckAppUpdates = onCheckAppUpdates,
+        onMessage = onMessage,
         onLogout = onLogout,
       )
       MgmtTabKind.USERS -> UsersManagementTab(
@@ -205,52 +236,12 @@ fun ManagementScreen(
         isBusy = isBusy,
         onCreateSeller = onCreateSeller,
         onCreateServerUser = onCreateServerUser,
-        onUpdateServerUserRole = onUpdateServerUserRole,
-        onUpdateRolePermissions = onUpdateRolePermissions,
+        onUpdateServerUser = onUpdateServerUser,
+        onDeleteServerUser = onDeleteServerUser,
+        onUploadUserAvatar = onUploadUserAvatar,
         onSetUserActive = onSetUserActive,
         onResetUserPassword = onResetUserPassword,
       )
-    }
-  }
-}
-
-@Composable
-private fun ReportsOverviewTab(
-  onOpenReports: () -> Unit,
-) {
-  val nexo = LocalNexoColors.current
-
-  LazyColumn(
-    modifier = Modifier.fillMaxSize(),
-    contentPadding = PaddingValues(16.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
-  ) {
-    item {
-      Card(
-        onClick = onOpenReports,
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = nexo.navy),
-      ) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(16.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Icon(Icons.Outlined.Assessment, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
-          Spacer(Modifier.width(12.dp))
-          Column(modifier = Modifier.weight(1f)) {
-            Text(
-              text = "Informes y Exportación PDF",
-              style = MaterialTheme.typography.titleMedium,
-              color = Color.White,
-            )
-            Text(
-              text = "8 informes completos con gráficos, fechas y exportación PDF.",
-              style = MaterialTheme.typography.bodySmall,
-              color = Color(0xFFCBD5E1),
-            )
-          }
-        }
-      }
     }
   }
 }
@@ -271,24 +262,36 @@ private fun SettingsTab(
   onToggleSystemNotifications: (Boolean, Context) -> Unit,
   onSaveSettings: (String, String, String, String, String, String, String, String) -> Unit,
   onChangePassword: (String, String, () -> Unit) -> Unit,
+  onUploadUserAvatar: (userId: Long, uri: Uri, onDone: () -> Unit) -> Unit,
+  onCreateStore: (name: String, code: String, location: String, onDone: () -> Unit) -> Unit,
+  onUpdateStore: (Long, String?, String?, String?, Boolean?, () -> Unit) -> Unit,
+  onDeleteStore: (Long, () -> Unit) -> Unit,
   onSyncNow: () -> Unit,
   onDisconnectServer: () -> Unit,
   onCheckAppUpdates: () -> Unit,
+  onMessage: (String) -> Unit,
   onLogout: () -> Unit,
 ) {
   val nexo = LocalNexoColors.current
   val config = state.config ?: return
   val minPwdLen = if (state.isServerMode) 8 else 4
   val context = LocalContext.current
-  var hasBtPermission by remember {
-    mutableStateOf(
-      Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-    )
-  }
-  val btPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-    hasBtPermission = granted
-  }
+  val authUser = state.authState as? AuthGateState.Authenticated
+
+  var btDeniedPermanent by remember { mutableStateOf(false) }
+  val btController = rememberBluetoothPrintController(
+    onPermissionDenied = { permanentlyDenied ->
+      btDeniedPermanent = permanentlyDenied
+      onMessage(
+        if (permanentlyDenied) {
+          "Permiso de Dispositivos cercanos denegado. Ábrelo desde Ajustes para usar la impresora."
+        } else {
+          "Necesitas conceder el permiso de Dispositivos cercanos para usar la impresora."
+        }
+      )
+    }
+  )
+
   var hasNotifPermission by remember {
     mutableStateOf(com.example.core.NexoNotificationHelper.hasPermission(context))
   }
@@ -301,12 +304,23 @@ private fun SettingsTab(
     }
   }
 
-  val bondedPrinters = remember(hasBtPermission) {
-    if (!hasBtPermission) {
+  val selfAvatarPicker = rememberLauncherForActivityResult(
+    ActivityResultContracts.PickVisualMedia(),
+  ) { uri ->
+    if (uri != null && state.currentUserId > 0L) {
+      onUploadUserAvatar(state.currentUserId, uri) {}
+    }
+  }
+
+  var btRefreshTick by remember { mutableIntStateOf(0) }
+  val btAdapter = remember { BluetoothAdapter.getDefaultAdapter() }
+  val isBtAdapterEnabled = remember(btController.hasPermission, btRefreshTick) { btAdapter?.isEnabled == true }
+  val bondedPrinters = remember(btController.hasPermission, isBtAdapterEnabled, btRefreshTick) {
+    if (!btController.hasPermission) {
       emptyList()
     } else {
       runCatching {
-        BluetoothAdapter.getDefaultAdapter()?.bondedDevices?.map { it.address to (it.name ?: it.address) } ?: emptyList()
+        btAdapter?.bondedDevices?.map { it.address to (it.name ?: it.address) } ?: emptyList()
       }.getOrDefault(emptyList())
     }
   }
@@ -335,11 +349,60 @@ private fun SettingsTab(
   var showTestPreview by remember { mutableStateOf(false) }
   var legalTab by remember { mutableIntStateOf(0) }
 
+  var showStoreFormDialog by remember { mutableStateOf(false) }
+  var editingStore by remember { mutableStateOf<ServerStoreDto?>(null) }
+  var deletingStore by remember { mutableStateOf<ServerStoreDto?>(null) }
+
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
+    if (state.isServerMode && authUser != null) {
+      item {
+        Card(
+          shape = MaterialTheme.shapes.medium,
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          border = BorderStroke(1.dp, nexo.cardBorder),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            UserAvatar(
+              avatarUrl = state.currentAvatarUrl,
+              serverBaseUrl = state.serverBaseUrl,
+              displayName = authUser.displayName,
+              size = 52.dp,
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Text(authUser.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+              Text(
+                text = "@${authUser.username} • ${ServerUiLabels.roleSpanishName(authUser.role)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            if (state.currentUserId > 0L) {
+              OutlinedButton(
+                onClick = {
+                  selfAvatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+                enabled = !isBusy,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("settings_change_avatar_button"),
+              ) {
+                Icon(Icons.Outlined.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Foto")
+              }
+            }
+          }
+        }
+      }
+    }
+
     if (state.isServerMode) {
       item {
         Card(
@@ -414,6 +477,86 @@ private fun SettingsTab(
                 Icon(Icons.Outlined.LinkOff, contentDescription = null, modifier = Modifier.size(18.dp), tint = nexo.loss)
                 Spacer(Modifier.width(6.dp))
                 Text("Cambiar servidor", color = nexo.loss, maxLines = 2, textAlign = TextAlign.Center)
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (state.isServerMode && state.canManageStores) {
+      item {
+        Card(
+          shape = MaterialTheme.shapes.medium,
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          border = BorderStroke(1.dp, nexo.cardBorder),
+        ) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Outlined.Storefront, contentDescription = null, tint = nexo.mediumBlue)
+                Spacer(Modifier.width(8.dp))
+                Text("Tiendas y puntos de venta", style = MaterialTheme.typography.titleMedium)
+              }
+              OutlinedButton(
+                onClick = { editingStore = null; showStoreFormDialog = true },
+                enabled = !isBusy,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("settings_new_store_button"),
+              ) {
+                Icon(Icons.Outlined.AddBusiness, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Nueva")
+              }
+            }
+            if (state.stores.isEmpty()) {
+              Text(
+                text = "Aún no hay tiendas creadas. Crea al menos una para asignar vendedores e inventario.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            } else {
+              state.stores.forEachIndexed { idx, store ->
+                if (idx > 0) HorizontalDivider()
+                Row(
+                  modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                      Text(store.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                      if (!store.isActive) {
+                        StatusPill(text = "Inactiva", color = nexo.loss, containerColor = nexo.lossContainer)
+                      }
+                    }
+                    val meta = listOfNotNull(
+                      store.code.takeIf { it.isNotBlank() }?.let { "Cód: $it" },
+                      store.location.takeIf { it.isNotBlank() },
+                      "${store.assignedUserIds.size} vendedor(es)",
+                    ).joinToString(" • ")
+                    Text(
+                      text = meta,
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                  IconButton(
+                    onClick = { editingStore = store; showStoreFormDialog = true },
+                    modifier = Modifier.size(48.dp).testTag("edit_store_${store.id}"),
+                  ) {
+                    Icon(Icons.Outlined.Edit, contentDescription = "Editar tienda ${store.name}")
+                  }
+                  IconButton(
+                    onClick = { deletingStore = store },
+                    modifier = Modifier.size(48.dp).testTag("delete_store_${store.id}"),
+                  ) {
+                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Eliminar tienda ${store.name}", tint = nexo.loss)
+                  }
+                }
               }
             }
           }
@@ -659,10 +802,29 @@ private fun SettingsTab(
         border = BorderStroke(1.dp, nexo.cardBorder),
       ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text("Impresora de ticket", style = MaterialTheme.typography.titleMedium)
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text("Impresora de ticket", style = MaterialTheme.typography.titleMedium)
+            TextButton(
+              onClick = { btRefreshTick++ },
+              modifier = Modifier.heightIn(min = 48.dp).testTag("printer_refresh_bt_button"),
+            ) {
+              Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Actualizar lista")
+            }
+          }
           Text(
-            text = if (printerMac.isNullOrBlank()) "No hay impresora seleccionada." else "Impresora: $printerMac",
+            text = if (printerMac.isNullOrBlank()) {
+              "No hay impresora seleccionada. Empareja tu impresora ESC/POS en Ajustes > Bluetooth de Android."
+            } else {
+              "Impresora seleccionada: $printerMac"
+            },
             style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
           Text("Ancho del papel térmico:", style = MaterialTheme.typography.labelMedium)
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -700,14 +862,28 @@ private fun SettingsTab(
               )
             }
           }
-          if (!hasBtPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+          if (!btController.hasPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             OutlinedButton(
-              onClick = { btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT) },
+              onClick = { btController.requestOrRun {} },
               contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
               modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("printer_grant_bt_button"),
             ) {
-              Text("Permitir acceso a Bluetooth", textAlign = TextAlign.Center)
+              Text("Permitir Dispositivos cercanos (Bluetooth)", textAlign = TextAlign.Center)
             }
+            if (btDeniedPermanent) {
+              TextButton(
+                onClick = { btController.openSettings() },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("printer_open_settings_button"),
+              ) {
+                Text("Abrir Ajustes de permisos de la app")
+              }
+            }
+          } else if (!isBtAdapterEnabled) {
+            Text(
+              text = "El Bluetooth del teléfono está apagado. Enciéndelo para seleccionar e imprimir en tu impresora.",
+              style = MaterialTheme.typography.bodySmall,
+              color = nexo.warning,
+            )
           } else if (bondedPrinters.isEmpty()) {
             Text(
               text = "No hay dispositivos vinculados. Empareja la impresora desde Ajustes > Bluetooth de Android.",
@@ -737,16 +913,10 @@ private fun SettingsTab(
           }
           Button(
             onClick = {
-              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-              ) {
-                btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-              } else {
-                showTestPreview = true
-              }
+              btController.requestOrRun { showTestPreview = true }
             },
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("printer_test_button"),
             enabled = !isBusy,
           ) {
             Text(
@@ -1000,16 +1170,100 @@ private fun SettingsTab(
       confirmButton = {
         TextButton(onClick = {
           showTestPreview = false
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-          ) {
-            btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-          } else {
-            onPrintTestTicket()
-          }
+          btController.requestOrRun { onPrintTestTicket() }
         }) { Text("Imprimir") }
       },
       dismissButton = { TextButton(onClick = { showTestPreview = false }) { Text("Cancelar") } },
+    )
+  }
+
+  if (showStoreFormDialog) {
+    val existing = editingStore
+    var storeName by remember(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
+    var storeCode by remember(existing?.id) { mutableStateOf(existing?.code.orEmpty()) }
+    var storeLocation by remember(existing?.id) { mutableStateOf(existing?.location.orEmpty()) }
+    var storeActive by remember(existing?.id) { mutableStateOf(existing?.isActive ?: true) }
+    var storeErr by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+      onDismissRequest = { showStoreFormDialog = false },
+      title = { Text(if (existing == null) "Nueva tienda" else "Editar tienda") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(
+            value = storeName,
+            onValueChange = { storeName = it; storeErr = null },
+            label = { Text("Nombre de la tienda") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("store_name_input"),
+          )
+          OutlinedTextField(
+            value = storeCode,
+            onValueChange = { storeCode = it },
+            label = { Text("Código corto (opcional)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("store_code_input"),
+          )
+          OutlinedTextField(
+            value = storeLocation,
+            onValueChange = { storeLocation = it },
+            label = { Text("Ubicación / referencia (opcional)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("store_location_input"),
+          )
+          if (existing != null) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Text("Tienda activa", style = MaterialTheme.typography.bodyMedium)
+              Switch(checked = storeActive, onCheckedChange = { storeActive = it })
+            }
+          }
+          if (storeErr != null) {
+            Text(storeErr!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            if (storeName.isBlank()) {
+              storeErr = "Ingresa un nombre para la tienda."
+            } else if (existing == null) {
+              onCreateStore(storeName.trim(), storeCode.trim(), storeLocation.trim()) {
+                showStoreFormDialog = false
+              }
+            } else {
+              onUpdateStore(existing.id, storeName.trim(), storeCode.trim(), storeLocation.trim(), storeActive) {
+                showStoreFormDialog = false
+              }
+            }
+          },
+          enabled = !isBusy,
+          modifier = Modifier.testTag("store_save_button"),
+        ) { Text("Guardar") }
+      },
+      dismissButton = { TextButton(onClick = { showStoreFormDialog = false }) { Text("Cancelar") } },
+    )
+  }
+
+  deletingStore?.let { targetStore ->
+    AlertDialog(
+      onDismissRequest = { deletingStore = null },
+      title = { Text("Eliminar tienda") },
+      text = {
+        Text("¿Seguro que deseas eliminar o archivar '${targetStore.name}'? Si ya tiene ventas o turnos, se archivará para conservar el historial.")
+      },
+      confirmButton = {
+        Button(
+          onClick = { onDeleteStore(targetStore.id) { deletingStore = null } },
+          enabled = !isBusy,
+          modifier = Modifier.testTag("store_delete_confirm_button"),
+        ) { Text("Eliminar") }
+      },
+      dismissButton = { TextButton(onClick = { deletingStore = null }) { Text("Cancelar") } },
     )
   }
 }
@@ -1020,9 +1274,10 @@ private fun UsersManagementTab(
   state: NexoAppState,
   isBusy: Boolean,
   onCreateSeller: (displayName: String, username: String, password: String, onDone: () -> Unit) -> Unit,
-  onCreateServerUser: (displayName: String, username: String, password: String, roleCode: String, onDone: () -> Unit) -> Unit,
-  onUpdateServerUserRole: (userId: Long, roleCode: String, onDone: () -> Unit) -> Unit,
-  onUpdateRolePermissions: (roleId: Long, permissions: List<String>, onDone: () -> Unit) -> Unit,
+  onCreateServerUser: (displayName: String, username: String, password: String, roleCode: String, assignedStoreIds: List<Long>, onDone: () -> Unit) -> Unit,
+  onUpdateServerUser: (userId: Long, displayName: String?, username: String?, roleCode: String?, isActive: Boolean?, assignedStoreIds: List<Long>?, onDone: () -> Unit) -> Unit,
+  onDeleteServerUser: (userId: Long, onDone: () -> Unit) -> Unit,
+  onUploadUserAvatar: (userId: Long, uri: Uri, onDone: () -> Unit) -> Unit,
   onSetUserActive: (userId: Long, active: Boolean) -> Unit,
   onResetUserPassword: (userId: Long, newPassword: String, onDone: () -> Unit) -> Unit,
 ) {
@@ -1030,11 +1285,24 @@ private fun UsersManagementTab(
   val minPwdLen = if (state.isServerMode) 8 else 4
   var showNewSellerDialog by remember { mutableStateOf(false) }
   var resetTarget by remember { mutableStateOf<Pair<Long, String>?>(null) }
-  var roleTarget by remember { mutableStateOf<ServerUserDto?>(null) }
-  var editingRole by remember { mutableStateOf<ServerRoleDto?>(null) }
+  var editTarget by remember { mutableStateOf<ServerUserDto?>(null) }
+  var deleteTarget by remember { mutableStateOf<ServerUserDto?>(null) }
+  var avatarTargetUserId by remember { mutableStateOf<Long?>(null) }
 
-  val roleOptions = remember(state.serverRoles) {
-    state.serverRoles.map { it.code }.ifEmpty { listOf("SELLER", "WAREHOUSE", "CASHIER", "ADMIN", "OWNER") }
+  val avatarPicker = rememberLauncherForActivityResult(
+    ActivityResultContracts.PickVisualMedia(),
+  ) { uri ->
+    val targetId = avatarTargetUserId
+    avatarTargetUserId = null
+    if (uri != null && targetId != null) {
+      onUploadUserAvatar(targetId, uri) {}
+    }
+  }
+
+  val roleOptions = remember { listOf("OWNER", "SELLER", "WAREHOUSE", "ACCOUNTANT") }
+  val storeNameById = remember(state.stores) { state.stores.associate { it.id to it.name } }
+  val visibleServerUsers = remember(state.serverUsers) {
+    state.serverUsers.filterNot { it.isBootstrap }
   }
 
   LazyColumn(
@@ -1054,15 +1322,15 @@ private fun UsersManagementTab(
               Icon(Icons.Outlined.PersonAdd, contentDescription = null, tint = nexo.mediumBlue)
               Spacer(Modifier.width(8.dp))
               Text(
-                text = if (state.isServerMode) "Usuarios del Servidor" else "Cuentas de Vendedores",
+                text = if (state.isServerMode) "Equipo y Roles" else "Cuentas de Vendedores",
                 style = MaterialTheme.typography.titleMedium,
               )
             }
             Text(
               text = if (state.isServerMode) {
-                "Crea usuarios individuales (Dueño, Admin, Almacenero, Vendedor, Cajero) para operar desde sus teléfonos con su propio turno y contraseña (mínimo 8 caracteres)."
+                "Crea cuentas (Dueño, Vendedor, Almacenero, Contador) y asigna tiendas o foto de perfil."
               } else {
-                "Los vendedores pueden abrir turno, vender, aplicar corte rápido, procesar devoluciones y registrar gastos del turno, sin ver costos, ganancias ni cerrar turno."
+                "Los vendedores pueden abrir turno, vender, procesar devoluciones y registrar gastos del turno."
               },
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1082,8 +1350,10 @@ private fun UsersManagementTab(
     }
 
     if (state.isServerMode) {
-      state.serverUsers.forEach { user ->
-        val isOwner = user.role.equals("OWNER", ignoreCase = true) || user.role.equals("ADMIN", ignoreCase = true)
+      visibleServerUsers.forEach { user ->
+        val normRole = ServerUiLabels.normalizeRoleCode(user.roleCode.ifBlank { user.role })
+        val isOwner = normRole == "OWNER"
+        val assignedStoreNames = user.assignedStoreIds.mapNotNull { storeNameById[it] }
         item(key = "srv_u_${user.id}") {
           Card(
             shape = MaterialTheme.shapes.medium,
@@ -1091,12 +1361,18 @@ private fun UsersManagementTab(
             border = BorderStroke(1.dp, nexo.cardBorder),
             modifier = Modifier.testTag("user_card_${user.username}"),
           ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
               Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
+                UserAvatar(
+                  avatarUrl = user.avatarUrl,
+                  serverBaseUrl = state.serverBaseUrl,
+                  displayName = user.displayName,
+                  size = 44.dp,
+                )
                 Column(modifier = Modifier.weight(1f)) {
                   Text(
                     text = user.displayName,
@@ -1106,101 +1382,70 @@ private fun UsersManagementTab(
                     overflow = TextOverflow.Ellipsis,
                   )
                   Text(
-                    text = "Usuario: ${user.username}",
+                    text = "@${user.username}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
+                  if (normRole == "SELLER" && assignedStoreNames.isNotEmpty()) {
+                    Text(
+                      text = "Tiendas: ${assignedStoreNames.joinToString(", ")}",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = nexo.mediumBlue,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                   StatusPill(
-                    text = ServerUiLabels.roleSpanishName(user.role),
+                    text = ServerUiLabels.roleSpanishName(normRole),
                     color = if (isOwner) Color(0xFF064E3B) else nexo.navy,
                     containerColor = if (isOwner) nexo.profitContainer else Color(0xFFE0E7FF),
                   )
-                  StatusPill(
-                    text = if (user.isActive) "Activo" else "Inactivo",
-                    color = if (user.isActive) nexo.profit else nexo.loss,
-                    containerColor = if (user.isActive) nexo.profitContainer else nexo.lossContainer,
-                  )
+                  if (!user.isActive) {
+                    StatusPill(
+                      text = "Inactivo",
+                      color = nexo.loss,
+                      containerColor = nexo.lossContainer,
+                    )
+                  }
                 }
               }
               if (state.canManageUsers) {
-                FlowRow(
+                Row(
                   modifier = Modifier.fillMaxWidth(),
                   horizontalArrangement = Arrangement.spacedBy(8.dp),
-                  verticalArrangement = Arrangement.spacedBy(8.dp),
-                  maxItemsInEachRow = 2,
+                  verticalAlignment = Alignment.CenterVertically,
                 ) {
                   OutlinedButton(
-                    onClick = { roleTarget = user },
+                    onClick = { editTarget = user },
                     enabled = !isBusy,
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    modifier = Modifier.weight(1f).widthIn(min = 132.dp).heightIn(min = 48.dp).testTag("user_change_role_${user.username}"),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("user_edit_${user.username}"),
                   ) {
-                    Text("Cambiar rol", maxLines = 2, textAlign = TextAlign.Center)
+                    Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Editar", maxLines = 1)
                   }
                   OutlinedButton(
                     onClick = { resetTarget = user.id to user.displayName },
                     enabled = !isBusy,
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    modifier = Modifier.weight(1f).widthIn(min = 132.dp).heightIn(min = 48.dp).testTag("user_reset_password_${user.username}"),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("user_reset_password_${user.username}"),
                   ) {
-                    Text("Nueva clave", maxLines = 2, textAlign = TextAlign.Center)
+                    Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Clave", maxLines = 1)
                   }
-                }
-              }
-            }
-          }
-        }
-      }
-
-      if (state.canManageRoles && state.serverRoles.isNotEmpty()) {
-        item(key = "roles_header") {
-          Card(
-            shape = MaterialTheme.shapes.medium,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, nexo.cardBorder),
-          ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.ManageAccounts, contentDescription = null, tint = nexo.mediumBlue)
-                Spacer(Modifier.width(8.dp))
-                Text("Roles y Permisos del Servidor", style = MaterialTheme.typography.titleMedium)
-              }
-              Text(
-                text = "Personaliza qué acciones puede ejecutar cada rol. Los cambios se aplican al instante y cada 12 segundos en los demás teléfonos.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-              state.serverRoles.forEach { role ->
-                val roleTitle = ServerUiLabels.roleSpanishName(role.code, role.name)
-                Card(
-                  shape = MaterialTheme.shapes.small,
-                  colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
-                ) {
-                  Row(
-                    modifier = Modifier.fillMaxWidth().padding(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                  ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                      Text(roleTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                      Text(
-                        text = "${role.permissions.size} permiso(s)" + if (role.description.isNotBlank()) " • ${role.description}" else "",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                      )
-                    }
-                    OutlinedButton(
-                      onClick = { editingRole = role },
+                  if (user.id != state.currentUserId) {
+                    IconButton(
+                      onClick = { deleteTarget = user },
                       enabled = !isBusy,
-                      shape = RoundedCornerShape(12.dp),
-                      contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                      modifier = Modifier.heightIn(min = 48.dp),
+                      modifier = Modifier.size(48.dp).testTag("user_delete_${user.username}"),
                     ) {
-                      Text("Permisos", maxLines = 1)
+                      Icon(Icons.Outlined.DeleteOutline, contentDescription = "Eliminar usuario ${user.displayName}", tint = nexo.loss)
                     }
                   }
                 }
@@ -1293,6 +1538,7 @@ private fun UsersManagementTab(
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var selectedRole by remember { mutableStateOf("SELLER") }
+    var selectedStoreIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var err by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -1318,19 +1564,37 @@ private fun UsersManagementTab(
             modifier = Modifier.fillMaxWidth().testTag("seller_username_input"),
           )
           if (state.isServerMode) {
-            Text("Rol inicial:", style = MaterialTheme.typography.labelLarge)
+            Text("Rol:", style = MaterialTheme.typography.labelLarge)
             FlowRow(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(6.dp),
               verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
               roleOptions.forEach { code ->
-                val serverRoleName = state.serverRoles.firstOrNull { it.code.equals(code, ignoreCase = true) }?.name
                 FilterChip(
                   selected = selectedRole.equals(code, ignoreCase = true),
                   onClick = { selectedRole = code },
-                  label = { Text(ServerUiLabels.roleSpanishName(code, serverRoleName), maxLines = 1) },
+                  label = { Text(ServerUiLabels.roleSpanishName(code), maxLines = 1) },
                 )
+              }
+            }
+            if (selectedRole == "SELLER" && state.stores.isNotEmpty()) {
+              Text("Tiendas asignadas:", style = MaterialTheme.typography.labelLarge)
+              FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                state.stores.filter { it.isActive }.forEach { st ->
+                  val picked = st.id in selectedStoreIds
+                  FilterChip(
+                    selected = picked,
+                    onClick = {
+                      selectedStoreIds = if (picked) selectedStoreIds - st.id else selectedStoreIds + st.id
+                    },
+                    label = { Text(st.name, maxLines = 1) },
+                  )
+                }
               }
             }
           }
@@ -1363,7 +1627,13 @@ private fun UsersManagementTab(
               username.trim().length < 3 -> err = "El usuario debe tener al menos 3 caracteres."
               password.length < minPwdLen -> err = "La contraseña o PIN debe tener al menos $minPwdLen caracteres."
               password != confirmPassword -> err = "Las contraseñas no coinciden."
-              state.isServerMode -> onCreateServerUser(displayName, username, password, selectedRole) {
+              state.isServerMode -> onCreateServerUser(
+                displayName.trim(),
+                username.trim(),
+                password,
+                selectedRole,
+                if (selectedRole == "SELLER") selectedStoreIds.toList() else emptyList(),
+              ) {
                 showNewSellerDialog = false
               }
               else -> onCreateSeller(displayName, username, password) { showNewSellerDialog = false }
@@ -1377,95 +1647,149 @@ private fun UsersManagementTab(
     )
   }
 
-  roleTarget?.let { target ->
-    var selectedRole by remember(target.id) { mutableStateOf(target.role) }
+  editTarget?.let { target ->
+    var displayName by remember(target.id) { mutableStateOf(target.displayName) }
+    var username by remember(target.id) { mutableStateOf(target.username) }
+    var selectedRole by remember(target.id) { mutableStateOf(ServerUiLabels.normalizeRoleCode(target.roleCode.ifBlank { target.role })) }
+    var isActive by remember(target.id) { mutableStateOf(target.isActive) }
+    var selectedStoreIds by remember(target.id) { mutableStateOf(target.assignedStoreIds.toSet()) }
+    var err by remember { mutableStateOf<String?>(null) }
+
     AlertDialog(
-      onDismissRequest = { roleTarget = null },
-      title = { Text("Cambiar rol: ${target.displayName}") },
+      onDismissRequest = { editTarget = null },
+      title = { Text("Editar usuario") },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text("Usuario: ${target.username}", style = MaterialTheme.typography.bodySmall)
+        Column(
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            UserAvatar(
+              avatarUrl = target.avatarUrl,
+              serverBaseUrl = state.serverBaseUrl,
+              displayName = target.displayName,
+              size = 46.dp,
+            )
+            OutlinedButton(
+              onClick = {
+                avatarTargetUserId = target.id
+                avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+              },
+              enabled = !isBusy,
+              modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+              Icon(Icons.Outlined.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Cambiar foto")
+            }
+          }
+          OutlinedTextField(
+            value = displayName,
+            onValueChange = { displayName = it; err = null },
+            label = { Text("Nombre completo") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("edit_user_display_name"),
+          )
+          OutlinedTextField(
+            value = username,
+            onValueChange = { username = it; err = null },
+            label = { Text("Usuario") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("edit_user_username"),
+          )
+          Text("Rol:", style = MaterialTheme.typography.labelLarge)
           FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
             roleOptions.forEach { code ->
-              val serverRoleName = state.serverRoles.firstOrNull { it.code.equals(code, ignoreCase = true) }?.name
               FilterChip(
-                selected = selectedRole.equals(code, ignoreCase = true),
+                selected = selectedRole == code,
                 onClick = { selectedRole = code },
-                label = { Text(ServerUiLabels.roleSpanishName(code, serverRoleName), maxLines = 1) },
+                label = { Text(ServerUiLabels.roleSpanishName(code), maxLines = 1) },
               )
             }
           }
-        }
-      },
-      confirmButton = {
-        Button(
-          onClick = {
-            onUpdateServerUserRole(target.id, selectedRole) { roleTarget = null }
-          },
-          enabled = !isBusy,
-        ) { Text("Guardar rol") }
-      },
-      dismissButton = { TextButton(onClick = { roleTarget = null }) { Text("Cancelar") } },
-    )
-  }
-
-  editingRole?.let { role ->
-    val roleTitle = ServerUiLabels.roleSpanishName(role.code, role.name)
-    var selectedPerms by remember(role.id) { mutableStateOf(role.permissions.toSet()) }
-    AlertDialog(
-      onDismissRequest = { editingRole = null },
-      title = { Text("Permisos: $roleTitle") },
-      text = {
-        Column(
-          modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
-          verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          if (state.serverPermissions.isEmpty()) {
-            Text("No hay catálogo de permisos disponible.", style = MaterialTheme.typography.bodySmall)
-          } else {
-            state.serverPermissions.forEach { perm ->
-              val checked = perm.code in selectedPerms
-              val spanishTitle = ServerUiLabels.permissionSpanishTitle(perm.code, perm.description)
-              val extraDesc = perm.description.trim()
-                .takeIf { it.isNotEmpty() && !it.equals(spanishTitle, ignoreCase = true) }
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Checkbox(
-                  checked = checked,
-                  onCheckedChange = { isChecked ->
-                    selectedPerms = if (isChecked) selectedPerms + perm.code else selectedPerms - perm.code
+          if (selectedRole == "SELLER" && state.stores.isNotEmpty()) {
+            Text("Tiendas asignadas:", style = MaterialTheme.typography.labelLarge)
+            FlowRow(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              state.stores.forEach { st ->
+                val picked = st.id in selectedStoreIds
+                FilterChip(
+                  selected = picked,
+                  onClick = {
+                    selectedStoreIds = if (picked) selectedStoreIds - st.id else selectedStoreIds + st.id
                   },
+                  label = { Text(st.name, maxLines = 1) },
                 )
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(spanishTitle, style = MaterialTheme.typography.labelLarge)
-                  if (extraDesc != null) {
-                    Text(
-                      text = extraDesc,
-                      style = MaterialTheme.typography.labelSmall,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                  }
-                }
               }
             }
+          }
+          if (target.id != state.currentUserId) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Text("Usuario activo", style = MaterialTheme.typography.bodyMedium)
+              Switch(checked = isActive, onCheckedChange = { isActive = it })
+            }
+          }
+          if (err != null) {
+            Text(err!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
           }
         }
       },
       confirmButton = {
         Button(
           onClick = {
-            onUpdateRolePermissions(role.id, selectedPerms.toList()) { editingRole = null }
+            when {
+              displayName.isBlank() -> err = "Ingresa el nombre."
+              username.trim().length < 3 -> err = "El usuario debe tener al menos 3 caracteres."
+              else -> onUpdateServerUser(
+                target.id,
+                displayName.trim(),
+                username.trim(),
+                selectedRole,
+                isActive,
+                if (selectedRole == "SELLER") selectedStoreIds.toList() else emptyList(),
+              ) {
+                editTarget = null
+              }
+            }
           },
           enabled = !isBusy,
-        ) { Text("Guardar y aplicar") }
+          modifier = Modifier.testTag("edit_user_save_button"),
+        ) { Text("Guardar") }
       },
-      dismissButton = { TextButton(onClick = { editingRole = null }) { Text("Cancelar") } },
+      dismissButton = { TextButton(onClick = { editTarget = null }) { Text("Cancelar") } },
+    )
+  }
+
+  deleteTarget?.let { target ->
+    AlertDialog(
+      onDismissRequest = { deleteTarget = null },
+      title = { Text("Eliminar usuario") },
+      text = {
+        Text("¿Seguro que deseas eliminar o archivar a '${target.displayName}' (@${target.username})?")
+      },
+      confirmButton = {
+        Button(
+          onClick = { onDeleteServerUser(target.id) { deleteTarget = null } },
+          enabled = !isBusy,
+          modifier = Modifier.testTag("delete_user_confirm_button"),
+        ) { Text("Eliminar") }
+      },
+      dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancelar") } },
     )
   }
 

@@ -31,6 +31,8 @@ import com.example.data.local.PaymentAccountEntity
 import com.example.data.local.PaymentMethod
 import com.example.data.local.PrinterTextEncoding
 import com.example.data.local.ProductEntity
+import com.example.data.local.PurchaseEntity
+import com.example.data.local.PurchaseItemEntity
 import com.example.data.local.PurchaseWithItems
 import com.example.data.local.SaleEntity
 import com.example.data.local.SaleItemEntity
@@ -47,6 +49,7 @@ import com.example.data.remote.ServerAssignmentDto
 import com.example.data.remote.ServerCashRegisterDto
 import com.example.data.remote.ServerCategoryDto
 import com.example.data.remote.ServerConnectionStatus
+import com.example.data.remote.ServerExpenseDto
 import com.example.data.remote.ServerFinalizeCountResponse
 import com.example.data.remote.ServerGlobalCycleDto
 import com.example.data.remote.ServerGlobalCycleSummaryDto
@@ -55,8 +58,10 @@ import com.example.data.remote.ServerOverviewDto
 import com.example.data.remote.ServerPendingClosingsDto
 import com.example.data.remote.ServerPermissionDto
 import com.example.data.remote.ServerRoleDto
+import com.example.data.remote.ServerSaleDto
 import com.example.data.remote.ServerShiftAuditPreviewDto
 import com.example.data.remote.ServerStoreDto
+import com.example.data.remote.ServerStoreInventoryItemDto
 import com.example.data.remote.ServerStoreShiftDto
 import com.example.data.remote.ServerSyncSnapshot
 import com.example.data.remote.ServerUserDto
@@ -229,6 +234,8 @@ data class NexoAppState(
   val serverRoles: List<ServerRoleDto> = emptyList(),
   val serverPermissions: List<ServerPermissionDto> = emptyList(),
   val serverAssignments: List<ServerAssignmentDto> = emptyList(),
+  val serverSales: List<ServerSaleDto> = emptyList(),
+  val serverExpenses: List<ServerExpenseDto> = emptyList(),
   val serverOverview: ServerOverviewDto? = null,
   val lastSyncError: String? = null,
 ) {
@@ -457,7 +464,19 @@ class NexoViewModel(
     ) { cycle, shift, pending, summary ->
       Quad(cycle, shift, pending, summary)
     }
-    combine(core, stockAndCash, adminData, v2StoresAndStock, v2CyclesAndClosing) { c, sc, ad, v2s, v2c ->
+    val v2Ledger = combine(
+      syncManager.serverSales,
+      syncManager.serverExpenses,
+      syncManager.serverPurchases,
+    ) { sales, expenses, purchases ->
+      Triple(sales, expenses, purchases)
+    }
+    val v2CyclesAndLedger = combine(v2CyclesAndClosing, v2Ledger) { cycles, ledger ->
+      cycles to ledger
+    }
+    combine(core, stockAndCash, adminData, v2StoresAndStock, v2CyclesAndLedger) { c, sc, ad, v2s, v2cl ->
+      val v2c = v2cl.first
+      val v2l = v2cl.second
       c.copy(
         warehouseStockByProductId = sc.first,
         myAssignedStockByProductId = sc.second,
@@ -477,6 +496,9 @@ class NexoViewModel(
         currentStoreShift = v2c.second,
         pendingClosings = v2c.third,
         lastClosedCycleSummary = v2c.fourth,
+        serverSales = v2l.first,
+        serverExpenses = v2l.second,
+        serverPurchases = v2l.third,
       )
     }
   }
@@ -558,7 +580,7 @@ class NexoViewModel(
       products = base.third,
       movements = base.fourth,
       sales = fin.first,
-      purchases = fin.second,
+      purchases = if (inServerMode) srv.serverPurchases else fin.second,
       expenses = fin.third,
       cashMovements = fin.fourth,
       cashSummary = cashSummary,
@@ -600,6 +622,8 @@ class NexoViewModel(
       serverRoles = srv.serverRoles,
       serverPermissions = srv.serverPermissions,
       serverAssignments = srv.serverAssignments,
+      serverSales = srv.serverSales,
+      serverExpenses = srv.serverExpenses,
       serverOverview = srv.serverOverview,
       lastSyncError = srv.lastSyncError,
     )
@@ -707,6 +731,9 @@ class NexoViewModel(
 
   private val _lastCompletedPurchase = MutableStateFlow<PurchaseWithItems?>(null)
   val lastCompletedPurchase: StateFlow<PurchaseWithItems?> = _lastCompletedPurchase.asStateFlow()
+
+  private val _lastCompletedTransfer = MutableStateFlow<ServerAssignmentDto?>(null)
+  val lastCompletedTransfer: StateFlow<ServerAssignmentDto?> = _lastCompletedTransfer.asStateFlow()
 
   private val _updateState = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
   val updateState: StateFlow<AppUpdateUiState> = _updateState.asStateFlow()
@@ -1635,11 +1662,45 @@ class NexoViewModel(
       _isBusy.value = true
       try {
         manager.postTransfer(fromStoreId, toStoreId, items, notes)
-          .onSuccess { queuedOffline ->
+          .onSuccess { (assignment, queuedOffline) ->
+            if (assignment != null) {
+              _lastCompletedTransfer.value = assignment
+            }
             notify(if (queuedOffline) "Transferencia guardada sin conexión (pendiente)" else "Mercancía transferida correctamente")
             onDone()
           }
           .onFailure { notify(it.message ?: "No se pudo completar la transferencia") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun openTransferReceipt(assignment: ServerAssignmentDto) {
+    _lastCompletedTransfer.value = assignment
+  }
+
+  fun dismissTransferReceipt() {
+    _lastCompletedTransfer.value = null
+  }
+
+  fun printTransferTicket(assignment: ServerAssignmentDto) {
+    val st = appState.value
+    val config = st.config ?: return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        val mac = repository.getTicketPrinterMac()
+        val widthMm = repository.getPrinterPaperWidthMm()
+        val encoding = repository.getPrinterEncoding()
+        TicketPrinter(mac, widthMm, encoding).printTransfer(
+          assignment = assignment,
+          config = config,
+          products = st.products,
+          stores = st.stores,
+        )
+          .onSuccess { notify("Ticket de transferencia enviado a la impresora") }
+          .onFailure { notify("No se pudo imprimir: ${it.message}") }
       } finally {
         _isBusy.value = false
       }
@@ -1654,7 +1715,7 @@ class NexoViewModel(
     onDone: () -> Unit = {},
   ) {
     val manager = syncManager ?: return
-    if (!appState.value.canAssignInventory) {
+    if (!appState.value.canAssignInventory && !appState.value.canAuditClosing) {
       notify("No tienes permiso para registrar mermas.")
       return
     }
@@ -1664,7 +1725,10 @@ class NexoViewModel(
       try {
         manager.postShrinkage(storeId, productId, quantity, reason)
           .onSuccess {
-            notify("Merma registrada en Almacén General")
+            val targetLabel = storeId?.let { id ->
+              appState.value.stores.firstOrNull { it.id == id }?.name ?: "Tienda #$id"
+            } ?: "Almacén General"
+            notify("Merma registrada en $targetLabel")
             onDone()
           }
           .onFailure { notify(it.message ?: "No se pudo registrar la merma") }
@@ -2484,7 +2548,8 @@ class NexoViewModel(
       return
     }
     if (_isBusy.value) return
-    val lines = _purchaseCart.value.map { PurchaseCartLine(it.product.id, it.quantity, it.unitCostCents) }
+    val cartSnapshot = _purchaseCart.value
+    val lines = cartSnapshot.map { PurchaseCartLine(it.product.id, it.quantity, it.unitCostCents) }
     val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
     viewModelScope.launch {
       _isBusy.value = true
@@ -2508,6 +2573,37 @@ class NexoViewModel(
             items = lines.map { it.productId to it.quantity },
             reason = reasonText,
           ).onSuccess { queuedOffline ->
+            val now = System.currentTimeMillis()
+            val syntheticTotal = cartSnapshot.sumOf { kotlin.math.round(it.unitCostCents * it.quantity).toLong() }
+            val syntheticPurchase = PurchaseWithItems(
+              purchase = PurchaseEntity(
+                id = now,
+                invoiceNumber = "ENT-${now % 100000}",
+                clientOperationId = "srv-ent-$now",
+                supplierName = supplierName.trim().ifBlank { "Almacén General" },
+                totalCents = syntheticTotal,
+                paymentMethod = paymentMethod.label,
+                isPaid = true,
+                notes = notes.trim(),
+                performedBy = user,
+                purchaseDate = purchaseDate,
+                createdAt = now,
+              ),
+              items = cartSnapshot.mapIndexed { index, entry ->
+                PurchaseItemEntity(
+                  id = now + index + 1L,
+                  purchaseId = now,
+                  productId = entry.product.id,
+                  productCodeSnapshot = entry.product.code,
+                  productNameSnapshot = entry.product.name,
+                  quantity = entry.quantity,
+                  unitCostCents = entry.unitCostCents,
+                  lineTotalCents = kotlin.math.round(entry.unitCostCents * entry.quantity).toLong(),
+                )
+              },
+            )
+            syncManager.recordServerPurchasePreview(syntheticPurchase)
+            _lastCompletedPurchase.value = syntheticPurchase
             _purchaseCart.value = emptyList()
             notify(
               if (queuedOffline) "Entrada guardada sin conexión (pendiente de sincronizar)"
@@ -2577,7 +2673,7 @@ class NexoViewModel(
       _isBusy.value = true
       try {
         if (appState.value.isServerMode && syncManager != null) {
-          if (!appState.value.canCreateExpense) {
+          if (!appState.value.canCreateExpense && !appState.value.canAuditClosing) {
             notify("No tienes permiso para registrar gastos.")
             return@launch
           }
@@ -3097,10 +3193,36 @@ class NexoViewModel(
   }
 
   // PDF Generation, Sharing, Printing & Saving
-  fun buildReportPayload(type: ReportType, fromMs: Long, toMs: Long): ReportPayload? {
+  fun buildReportPayload(
+    type: ReportType,
+    fromMs: Long,
+    toMs: Long,
+    storeIdFilter: Long? = null,
+  ): ReportPayload? {
     if (appState.value.isSeller) return null
     val state = appState.value
     val cfg = state.config ?: return null
+    val storeLabel = storeIdFilter?.let { sid ->
+      state.stores.firstOrNull { it.id == sid }?.name ?: "Tienda #$sid"
+    }
+    val prodById = state.products.associateBy { it.id }
+    val storeInvItems = state.storeInventoryByStoreId.flatMap { (sid, qtyMap) ->
+      qtyMap.mapNotNull { (pid, qty) ->
+        val prod = prodById[pid]
+        ServerStoreInventoryItemDto(
+          storeId = sid,
+          productId = pid,
+          code = prod?.code ?: "#$pid",
+          name = prod?.name ?: "Producto #$pid",
+          category = prod?.category ?: "General",
+          salePriceCents = prod?.salePriceCents ?: 0L,
+          minStock = prod?.minStock ?: 0.0,
+          quantity = qty,
+        )
+      }
+    }
+    val serverShifts = (state.pendingClosings?.shifts.orEmpty() +
+      state.currentCycle?.storeShifts.orEmpty()).distinctBy { it.id }
     return pdfGenerator.buildReportPayload(
       type = type,
       config = cfg,
@@ -3113,6 +3235,16 @@ class NexoViewModel(
       movements = state.movements,
       cashMovements = state.cashMovements,
       cashSummaryAllTime = state.cashSummary,
+      storeIdFilter = storeIdFilter,
+      storeLabel = storeLabel,
+      serverSales = state.serverSales,
+      serverExpenses = state.serverExpenses,
+      serverShifts = serverShifts,
+      workShifts = state.workShifts,
+      users = state.users,
+      serverUsers = state.serverUsers,
+      storeInventoryItems = storeInvItems,
+      stores = state.stores,
     )
   }
 
@@ -3330,6 +3462,72 @@ class NexoViewModel(
         val mac = repository.getTicketPrinterMac()
         TicketPrinter(mac, widthMm, encoding).printText(lines)
           .onSuccess { notify("Ticket de cierre enviado") }
+          .onFailure { notify("No se pudo imprimir: ${it.message}") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun printServerShiftTicket(
+    audit: ServerShiftAuditPreviewDto,
+    countedCashCents: Long,
+    countedTransferCents: Long,
+    physicalInventory: Map<Long, Double>,
+    notes: String = "",
+  ) {
+    val config = appState.value.config ?: return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        val mac = repository.getTicketPrinterMac()
+        val widthMm = repository.getPrinterPaperWidthMm()
+        val encoding = repository.getPrinterEncoding()
+        TicketPrinter(mac, widthMm, encoding).printServerShiftAudit(
+          audit = audit,
+          countedCashCents = countedCashCents,
+          countedTransferCents = countedTransferCents,
+          countedMap = physicalInventory,
+          notes = notes,
+          valuationMethod = config.inventoryValuationMethod,
+          config = config,
+        )
+          .onSuccess { notify("Ticket de cuadre enviado a la impresora") }
+          .onFailure { notify("No se pudo imprimir: ${it.message}") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun printClosedServerShiftTicket(shift: ServerStoreShiftDto) {
+    val config = appState.value.config ?: return
+    val manager = syncManager
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        val mac = repository.getTicketPrinterMac()
+        val widthMm = repository.getPrinterPaperWidthMm()
+        val encoding = repository.getPrinterEncoding()
+        val printer = TicketPrinter(mac, widthMm, encoding)
+        val audit = if (manager != null) manager.loadShiftAuditPreview(shift.id).getOrNull() else null
+        val res = if (audit != null) {
+          printer.printServerShiftAudit(
+            audit = audit,
+            countedCashCents = shift.countedCashCents ?: audit.expectedCashCents,
+            countedTransferCents = shift.countedTransferCents ?: audit.expectedTransferCents,
+            countedMap = audit.inventory.associate {
+              it.productId to (it.countedQuantity ?: it.expectedQuantity)
+            },
+            notes = shift.notes,
+            valuationMethod = config.inventoryValuationMethod,
+            config = config,
+          )
+        } else {
+          printer.printClosedServerShift(shift, config)
+        }
+        res
+          .onSuccess { notify("Ticket de cierre enviado a la impresora") }
           .onFailure { notify("No se pudo imprimir: ${it.message}") }
       } finally {
         _isBusy.value = false

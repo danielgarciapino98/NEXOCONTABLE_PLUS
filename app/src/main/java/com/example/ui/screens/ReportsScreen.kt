@@ -94,7 +94,7 @@ private data class KpiDrillDownDetail(
 fun ReportsScreen(
   state: NexoAppState,
   isBusy: Boolean,
-  buildPayload: (ReportType, Long, Long) -> ReportPayload?,
+  buildPayload: (ReportType, Long, Long, Long?) -> ReportPayload?,
   onSharePdf: (ReportPayload) -> Unit,
   onSavePdfToUri: (Context, Uri, ReportPayload) -> Unit,
   onPrintPdf: (Context, ReportPayload) -> Unit,
@@ -105,6 +105,7 @@ fun ReportsScreen(
   val sym = state.config?.currencySymbol ?: "$"
 
   var selectedType by remember { mutableStateOf(ReportType.FINANCIAL_SUMMARY) }
+  var selectedStoreId by remember(state.isServerMode, state.stores) { mutableStateOf<Long?>(null) }
   var fromMs by remember { mutableLongStateOf(Formatters.rangeForPeriod(DashboardPeriod.MONTH).first) }
   var toMs by remember { mutableLongStateOf(Formatters.rangeForPeriod(DashboardPeriod.MONTH).second) }
   var pickingStart by remember { mutableStateOf(false) }
@@ -114,6 +115,7 @@ fun ReportsScreen(
 
   val payload = remember(
     selectedType,
+    selectedStoreId,
     fromMs,
     toMs,
     state.config,
@@ -123,8 +125,17 @@ fun ReportsScreen(
     state.expenses,
     state.movements,
     state.cashMovements,
+    state.serverSales,
+    state.serverExpenses,
+    state.storeInventoryByStoreId,
+    state.pendingClosings,
+    state.currentCycle,
+    state.workShifts,
+    state.users,
+    state.serverUsers,
+    state.stores,
   ) {
-    buildPayload(selectedType, fromMs, toMs)
+    buildPayload(selectedType, fromMs, toMs, selectedStoreId)
   }
 
   val savePdfLauncher = rememberLauncherForActivityResult(
@@ -171,6 +182,46 @@ fun ReportsScreen(
             ),
             modifier = Modifier.testTag("report_chip_${type.name.lowercase()}"),
           )
+        }
+      }
+    }
+
+    if (state.isServerMode && state.stores.isNotEmpty()) {
+      item {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = "Ámbito:",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+          )
+          FilterChip(
+            selected = selectedStoreId == null,
+            onClick = { selectedStoreId = null },
+            label = { Text("Global (Todas)") },
+            colors = FilterChipDefaults.filterChipColors(
+              selectedContainerColor = nexo.navy,
+              selectedLabelColor = Color.White,
+            ),
+            modifier = Modifier.testTag("report_scope_global"),
+          )
+          state.stores.filter { it.isActive }.forEach { st ->
+            FilterChip(
+              selected = selectedStoreId == st.id,
+              onClick = { selectedStoreId = st.id },
+              label = { Text(st.name, maxLines = 1) },
+              colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = nexo.navy,
+                selectedLabelColor = Color.White,
+              ),
+              modifier = Modifier.testTag("report_scope_store_${st.id}"),
+            )
+          }
         }
       }
     }
@@ -344,6 +395,7 @@ fun ReportsScreen(
                       state = state,
                       fromMs = fromMs,
                       toMs = toMs,
+                      storeIdFilter = selectedStoreId,
                     )
                   },
                   modifier = Modifier
@@ -585,20 +637,49 @@ private fun buildKpiDrillDown(
   state: NexoAppState,
   fromMs: Long,
   toMs: Long,
+  storeIdFilter: Long? = null,
 ): KpiDrillDownDetail {
   val sym = state.config?.currencySymbol ?: "$"
   val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
-  val salesInRange = state.sales.filter { it.sale.timestamp in fromMs..toMs }
-  val purchasesInRange = state.purchases.filter { it.purchase.purchaseDate in fromMs..toMs }
-  val expensesInRange = state.expenses.filter { it.expenseDate in fromMs..toMs }
-  val movementsInRange = state.movements.filter { it.timestamp in fromMs..toMs }
-  val cashInRange = state.cashMovements.filter { it.timestamp in fromMs..toMs }
+  val serverSaleById = state.serverSales.associateBy { it.id }
+  val serverSaleByReceipt = state.serverSales.associateBy { it.receiptNumber }
+  val serverExpenseById = state.serverExpenses.associateBy { it.id }
+
+  val scopedSalesAll = if (storeIdFilter == null) {
+    state.sales
+  } else {
+    state.sales.filter { s ->
+      (serverSaleById[s.sale.id] ?: serverSaleByReceipt[s.sale.receiptNumber])?.storeId == storeIdFilter
+    }
+  }
+  val scopedExpensesAll = if (storeIdFilter == null) {
+    state.expenses
+  } else {
+    state.expenses.filter { e -> serverExpenseById[e.id]?.storeId == storeIdFilter }
+  }
+  val scopedPurchasesAll = if (storeIdFilter == null) state.purchases else emptyList()
+
+  val salesInRange = scopedSalesAll.filter { it.sale.timestamp in fromMs..toMs }
+  val purchasesInRange = scopedPurchasesAll.filter { it.purchase.purchaseDate in fromMs..toMs }
+  val expensesInRange = scopedExpensesAll.filter { it.expenseDate in fromMs..toMs }
+  val movementsInRange = if (storeIdFilter == null) state.movements.filter { it.timestamp in fromMs..toMs } else emptyList()
+  val cashInRange = if (storeIdFilter == null) state.cashMovements.filter { it.timestamp in fromMs..toMs } else emptyList()
+
+  val scopedProducts = if (storeIdFilter == null) {
+    state.products
+  } else {
+    val qtyMap = state.storeInventoryByStoreId[storeIdFilter].orEmpty()
+    val byId = state.products.associateBy { it.id }
+    qtyMap.mapNotNull { (pid, qty) ->
+      byId[pid]?.copy(stock = qty)
+    }
+  }
 
   fun salesRows(showProfit: Boolean = false): List<KpiDrillDownRow> = salesInRange.map { s ->
     val sSym = s.sale.currencySymbol.ifBlank { sym }
     KpiDrillDownRow(
       title = "Venta ${s.sale.receiptNumber}",
-      subtitle = "${s.sale.paymentMethod} • ${Formatters.formatDateTime(s.sale.timestamp, df)}",
+      subtitle = "${s.sale.paymentMethod} • ${s.sale.performedBy} • ${Formatters.formatDateTime(s.sale.timestamp, df)}",
       value = Formatters.formatMoney(if (showProfit) s.sale.grossProfitCents else s.sale.totalCents, sSym),
       isNegative = showProfit && s.sale.grossProfitCents < 0L,
     )
@@ -696,9 +777,9 @@ private fun buildKpiDrillDown(
 
     ReportType.INVENTORY -> {
       val list = if (lbl.contains("Bajo", ignoreCase = true)) {
-        state.products.filter { it.stock <= it.minStock }
+        scopedProducts.filter { it.stock <= it.minStock }
       } else {
-        state.products.sortedByDescending { it.stock.coerceAtLeast(0.0) * it.costPriceCents }
+        scopedProducts.sortedByDescending { it.stock.coerceAtLeast(0.0) * it.costPriceCents }
       }
       rows = list.map { p ->
         val valCents = (p.stock.coerceAtLeast(0.0) * p.costPriceCents.toDouble()).toLong()
@@ -763,7 +844,7 @@ private fun buildKpiDrillDown(
           cashRows(state.cashMovements.filter { it.paymentChannel == PaymentMethod.TRANSFERMOVIL.label || it.paymentChannel == PaymentMethod.TRANSFER.label })
         lbl.contains("Saldo Total", ignoreCase = true) -> cashRows(state.cashMovements)
         lbl.contains("Cuentas por Pagar", ignoreCase = true) ->
-          state.purchases.filter { !it.purchase.isPaid }.map { p ->
+          scopedPurchasesAll.filter { !it.purchase.isPaid }.map { p ->
             KpiDrillDownRow(
               title = "${p.purchase.invoiceNumber} • ${p.purchase.supplierName}",
               subtitle = Formatters.formatDate(p.purchase.purchaseDate, df),
@@ -774,6 +855,69 @@ private fun buildKpiDrillDown(
         else -> salesRows(showProfit = true) + expenseRows()
       }
       subtitle = "${rows.size} registros asociados"
+    }
+
+    ReportType.WORKER_PERFORMANCE -> {
+      val nameByUser = buildMap<String, String> {
+        state.users.forEach { if (it.username.isNotBlank()) put(it.username.lowercase(), it.displayName.ifBlank { it.username }) }
+        state.serverUsers.forEach { if (it.username.isNotBlank()) put(it.username.lowercase(), it.displayName.ifBlank { it.username }) }
+      }
+      val byWorker = salesInRange.groupBy { s ->
+        val raw = s.sale.performedBy.trim().ifBlank { "General" }
+        nameByUser[raw.lowercase()] ?: raw
+      }
+      rows = when {
+        lbl.contains("Devoluc", ignoreCase = true) -> salesInRange.filter { it.sale.returnedCents > 0L }.map { s ->
+          val worker = nameByUser[s.sale.performedBy.lowercase()] ?: s.sale.performedBy
+          KpiDrillDownRow(
+            title = "$worker • ${s.sale.receiptNumber}",
+            subtitle = Formatters.formatDateTime(s.sale.timestamp, df),
+            value = Formatters.formatMoney(s.sale.returnedCents, sym),
+            isNegative = true,
+          )
+        }
+        lbl.contains("Falt", ignoreCase = true) -> {
+          val serverShifts = (state.pendingClosings?.shifts.orEmpty() + state.currentCycle?.storeShifts.orEmpty()).distinctBy { it.id }
+          if (serverShifts.isNotEmpty() || state.stores.isNotEmpty()) {
+            serverShifts.filter { sh ->
+              sh.status.equals("COUNTED", ignoreCase = true) && (storeIdFilter == null || sh.storeId == storeIdFilter)
+            }.map { sh ->
+              val diff = ((sh.countedCashCents ?: sh.expectedCashCents) - sh.expectedCashCents) +
+                ((sh.countedTransferCents ?: sh.expectedTransferCents) - sh.expectedTransferCents)
+              val worker = nameByUser[sh.openedBy.lowercase()] ?: sh.openedBy
+              KpiDrillDownRow(
+                title = "${sh.storeName.ifBlank { "Tienda #${sh.storeId}" }} • $worker",
+                subtitle = "Turno #${sh.id} • ${Formatters.formatDateTime(sh.closedAt ?: sh.openedAt, df)}",
+                value = Formatters.formatMoney(diff, sym, includeSign = true),
+                isNegative = diff < 0L,
+              )
+            }
+          } else {
+            state.workShifts.filter { it.closedAt != null && it.closedAt in fromMs..toMs }.map { sh ->
+              val expCash = sh.expectedCashCents ?: 0L
+              val diff = (sh.countedCashCents ?: expCash) - expCash
+              val worker = nameByUser[sh.username.lowercase()] ?: sh.username
+              KpiDrillDownRow(
+                title = "$worker • Turno #${sh.id}",
+                subtitle = Formatters.formatDateTime(sh.closedAt ?: sh.openedAt, df),
+                value = Formatters.formatMoney(diff, sym, includeSign = true),
+                isNegative = diff < 0L,
+              )
+            }
+          }
+        }
+        else -> byWorker.entries.sortedByDescending { it.value.sumOf { s -> s.sale.netTotalCents } }.map { (worker, list) ->
+          val net = list.sumOf { it.sale.netTotalCents }
+          val ret = list.sumOf { it.sale.returnedCents }
+          KpiDrillDownRow(
+            title = worker,
+            subtitle = "${list.size} ticket(s)" + if (ret > 0L) " • Dev: ${Formatters.formatMoney(ret, sym)}" else "",
+            value = Formatters.formatMoney(net, sym),
+            isNegative = false,
+          )
+        }
+      }
+      subtitle = "${rows.size} registros de desempeño"
     }
   }
 
