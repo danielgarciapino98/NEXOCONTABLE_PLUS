@@ -59,8 +59,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.core.Formatters
 import com.example.data.local.PaymentAccountEntity
@@ -527,23 +529,6 @@ private fun PaymentAccountFormDialog(
             modifier = Modifier.weight(0.8f),
           )
         }
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text("Habilitar Transfermóvil", style = MaterialTheme.typography.bodySmall)
-          Switch(checked = supportsTransfermovil, onCheckedChange = { supportsTransfermovil = it })
-        }
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text("Habilitar Transferencia", style = MaterialTheme.typography.bodySmall)
-          Switch(checked = supportsTransfer, onCheckedChange = { supportsTransfer = it })
-        }
-
         val previewRequest = rememberNexoImageRequest(
           pathOrUrl = if (removeQr) null else selectedQrPath,
           serverBaseUrl = serverBaseUrl,
@@ -573,11 +558,18 @@ private fun PaymentAccountFormDialog(
           ) {
             Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
-            Text("Subir QR Transfermóvil", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            Text(
+              text = "Subir QR Transfermóvil",
+              fontSize = 12.sp,
+              lineHeight = 15.sp,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+              textAlign = TextAlign.Center,
+            )
           }
           if (previewRequest != null) {
             TextButton(onClick = { selectedQrPath = null; removeQr = true }) {
-              Text("Quitar QR")
+              Text("Quitar QR", fontSize = 12.sp)
             }
           }
         }
@@ -601,8 +593,8 @@ private fun PaymentAccountFormDialog(
               phoneNumber,
               currencyCode,
               if (removeQr) null else selectedQrPath,
-              supportsTransfer,
-              supportsTransfermovil,
+              true,
+              true,
               !removeQr,
             )
           }

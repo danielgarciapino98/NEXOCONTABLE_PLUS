@@ -397,30 +397,34 @@ class NexoApiClient(
     runCatching {
       val (ext, mime) = detectImageMeta(imageBytes, defaultExt = "jpg", defaultMime = "image/jpeg")
       val paths = listOf("/products/$productId/image", "/api/products/$productId/image")
+      val fieldNames = listOf("image", "file")
       var lastErr: Throwable? = null
       for (path in paths) {
-        try {
-          val raw = executeMultipartFile(
-            baseUrl = baseUrl,
-            path = path,
-            token = token,
-            fieldName = "image",
-            fileName = "product_$productId.$ext",
-            mimeType = mime,
-            bytes = imageBytes,
-          )
-          val obj = runCatching { JSONObject(raw) }.getOrNull()
-          val url = obj?.let {
-            it.optString("image_url")
-              .ifBlank { it.optString("imageUrl") }
-              .ifBlank { it.optString("image_path") }
-              .ifBlank { it.optString("url") }
-          }?.takeIf { it.isNotBlank() && it != "null" }
-          return@runCatching url
-        } catch (err: ApiHttpException) {
-          lastErr = err
-          if (err.statusCode != 404 && err.statusCode != 405 && err.statusCode != 415 && err.statusCode != 422) {
-            throw err
+        for (fieldName in fieldNames) {
+          try {
+            val raw = executeMultipartFile(
+              baseUrl = baseUrl,
+              path = path,
+              token = token,
+              fieldName = fieldName,
+              fileName = "product_$productId.$ext",
+              mimeType = mime,
+              bytes = imageBytes,
+            )
+            val obj = runCatching { JSONObject(raw) }.getOrNull()
+            val url = obj?.let {
+              it.optString("image_url")
+                .ifBlank { it.optString("imageUrl") }
+                .ifBlank { it.optString("image_path") }
+                .ifBlank { it.optString("imagePath") }
+                .ifBlank { it.optString("url") }
+            }?.takeIf { it.isNotBlank() && it != "null" }
+            return@runCatching url
+          } catch (err: ApiHttpException) {
+            lastErr = err
+            if (err.statusCode != 404 && err.statusCode != 405 && err.statusCode != 415 && err.statusCode != 422) {
+              throw err
+            }
           }
         }
       }
@@ -430,11 +434,30 @@ class NexoApiClient(
           try {
             val raw = execute("POST", baseUrl, path, token = token, bodyJson = jsonBody)
             val obj = runCatching { JSONObject(raw) }.getOrNull()
-            return@runCatching obj?.optString("image_url")?.takeIf { it.isNotBlank() && it != "null" }
+            val url = obj?.let {
+              it.optString("image_url")
+                .ifBlank { it.optString("imageUrl") }
+                .ifBlank { it.optString("image_path") }
+                .ifBlank { it.optString("url") }
+            }?.takeIf { it.isNotBlank() && it != "null" }
+            return@runCatching url
           } catch (err: ApiHttpException) {
             lastErr = err
-            if (err.statusCode != 404 && err.statusCode != 405) throw err
+            if (err.statusCode != 404 && err.statusCode != 405 && err.statusCode != 415 && err.statusCode != 422) {
+              throw err
+            }
           }
+        }
+        try {
+          val raw = execute("PATCH", baseUrl, "/products/$productId", token = token, bodyJson = jsonBody)
+          val obj = runCatching { JSONObject(raw) }.getOrNull()
+          val url = obj?.let {
+            it.optString("image_url")
+              .ifBlank { it.optString("imageUrl") }
+              .ifBlank { it.optString("image_path") }
+          }?.takeIf { it.isNotBlank() && it != "null" }
+          if (url != null) return@runCatching url
+        } catch (_: ApiHttpException) {
         }
       }
       if (lastErr != null) throw lastErr
@@ -544,30 +567,33 @@ class NexoApiClient(
     runCatching {
       val (ext, mime) = detectImageMeta(qrBytes, defaultExt = "png", defaultMime = "image/png")
       val paths = listOf("/payment-accounts/$accountId/qr", "/api/payment-accounts/$accountId/qr")
+      val fieldNames = listOf("image", "file")
       var lastErr: Throwable? = null
       for (path in paths) {
-        try {
-          val raw = executeMultipartFile(
-            baseUrl = baseUrl,
-            path = path,
-            token = token,
-            fieldName = "image",
-            fileName = "qr_$accountId.$ext",
-            mimeType = mime,
-            bytes = qrBytes,
-          )
-          val obj = runCatching { JSONObject(raw) }.getOrNull()
-          val url = obj?.let {
-            it.optString("qr_url")
-              .ifBlank { it.optString("qrUrl") }
-              .ifBlank { it.optString("qr_image_url") }
-              .ifBlank { it.optString("url") }
-          }?.takeIf { it.isNotBlank() && it != "null" }
-          return@runCatching url
-        } catch (err: ApiHttpException) {
-          lastErr = err
-          if (err.statusCode != 404 && err.statusCode != 405 && err.statusCode != 415 && err.statusCode != 422) {
-            throw err
+        for (fieldName in fieldNames) {
+          try {
+            val raw = executeMultipartFile(
+              baseUrl = baseUrl,
+              path = path,
+              token = token,
+              fieldName = fieldName,
+              fileName = "qr_$accountId.$ext",
+              mimeType = mime,
+              bytes = qrBytes,
+            )
+            val obj = runCatching { JSONObject(raw) }.getOrNull()
+            val url = obj?.let {
+              it.optString("qr_url")
+                .ifBlank { it.optString("qrUrl") }
+                .ifBlank { it.optString("qr_image_url") }
+                .ifBlank { it.optString("url") }
+            }?.takeIf { it.isNotBlank() && it != "null" }
+            return@runCatching url
+          } catch (err: ApiHttpException) {
+            lastErr = err
+            if (err.statusCode != 404 && err.statusCode != 405 && err.statusCode != 415 && err.statusCode != 422) {
+              throw err
+            }
           }
         }
       }
@@ -577,10 +603,18 @@ class NexoApiClient(
           try {
             val raw = execute("POST", baseUrl, path, token = token, bodyJson = jsonBody)
             val obj = runCatching { JSONObject(raw) }.getOrNull()
-            return@runCatching obj?.optString("qr_url")?.takeIf { it.isNotBlank() && it != "null" }
+            val url = obj?.let {
+              it.optString("qr_url")
+                .ifBlank { it.optString("qrUrl") }
+                .ifBlank { it.optString("qr_image_url") }
+                .ifBlank { it.optString("url") }
+            }?.takeIf { it.isNotBlank() && it != "null" }
+            return@runCatching url
           } catch (err: ApiHttpException) {
             lastErr = err
-            if (err.statusCode != 404 && err.statusCode != 405) throw err
+            if (err.statusCode != 404 && err.statusCode != 405 && err.statusCode != 415 && err.statusCode != 422) {
+              throw err
+            }
           }
         }
       }
@@ -663,6 +697,7 @@ class NexoApiClient(
     productId: Long,
     quantity: Double,
     reason: String,
+    shiftId: Long? = null,
   ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
       val body = JSONObject().apply {
@@ -678,7 +713,15 @@ class NexoApiClient(
         })
         put("reason", reason.trim())
       }.toString()
-      execute("POST", baseUrl, "/inventory/shrinkage", token = token, bodyJson = body)
+      try {
+        execute("POST", baseUrl, "/inventory/shrinkage", token = token, bodyJson = body)
+      } catch (err: ApiHttpException) {
+        if ((err.statusCode == 403 || err.statusCode == 404) && shiftId != null && shiftId > 0L) {
+          execute("POST", baseUrl, "/closings/store-shifts/$shiftId/shrinkage", token = token, bodyJson = body)
+        } else {
+          throw err
+        }
+      }
       Unit
     }
   }
@@ -1020,10 +1063,13 @@ class NexoApiClient(
     items: List<Pair<Long, Double>>,
     refundMethod: String,
     reason: String,
+    restock: Boolean = true,
+    saleItemIdsByProductId: Map<Long, Long> = emptyMap(),
   ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
       val body = JSONObject().apply {
         put("operation_id", operationId)
+        put("client_operation_id", operationId)
         put("refund_method", refundMethod)
         put("reason", reason.trim())
         put("items", JSONArray().apply {
@@ -1031,11 +1077,26 @@ class NexoApiClient(
             put(JSONObject().apply {
               put("product_id", pid)
               put("quantity", qty)
+              put("restock", restock)
+              saleItemIdsByProductId[pid]?.takeIf { it > 0L }?.let { itemId ->
+                put("sale_item_id", itemId)
+              }
             })
           }
         })
       }.toString()
-      execute("POST", baseUrl, "/sales/$saleId/return", token = token, bodyJson = body)
+      val paths = listOf("/sales/$saleId/return", "/sales/$saleId/returns")
+      var lastErr: ApiHttpException? = null
+      for (path in paths) {
+        try {
+          execute("POST", baseUrl, path, token = token, bodyJson = body)
+          return@runCatching
+        } catch (err: ApiHttpException) {
+          lastErr = err
+          if (err.statusCode != 404 && err.statusCode != 405) throw err
+        }
+      }
+      if (lastErr != null) throw lastErr
       Unit
     }
   }
@@ -1268,7 +1329,33 @@ class NexoApiClient(
     } else {
       httpClient
     }
-    return executeWithClient(clientToUse, request)
+    val lanNet = if (isPrivateLan) {
+      LanNetworkHelper.findWifiOrEthernetNetwork(context, host)
+    } else {
+      null
+    }
+    return try {
+      executeWithClient(clientToUse, request)
+    } catch (okErr: IOException) {
+      if (isLocalOrLan) {
+        try {
+          return executeWithClient(httpClient, request)
+        } catch (_: IOException) {
+        }
+      }
+      if (lanNet != null) {
+        try {
+          val lanClient = httpClient.newBuilder()
+            .proxy(Proxy.NO_PROXY)
+            .socketFactory(lanNet.socketFactory)
+            .build()
+          return executeWithClient(lanClient, request)
+        } catch (lanErr: IOException) {
+          okErr.addSuppressed(lanErr)
+        }
+      }
+      throw okErr
+    }
   }
 
   private fun serializePaymentAccountsArray(accounts: List<ServerPaymentAccountDto>): JSONArray {

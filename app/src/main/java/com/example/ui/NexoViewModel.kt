@@ -177,6 +177,7 @@ sealed interface AuthGateState {
           "warehouse.read",
           "cash.close",
           "shifts.audit",
+          "inventory.shrinkage",
           "sync.use",
         )
         else -> code in permissions
@@ -282,6 +283,7 @@ data class NexoAppState(
   val canReadWarehouse: Boolean get() = if (isServerMode) isOwner || isWarehouse || isAccountant else (!isServerMode && isAdmin)
   val canWriteWarehouse: Boolean get() = if (isServerMode) isOwner || isWarehouse else (!isServerMode && isAdmin)
   val canAssignInventory: Boolean get() = if (isServerMode) isOwner || isWarehouse else (!isServerMode && isAdmin)
+  val canRecordShrinkage: Boolean get() = if (isServerMode) (isOwner || isWarehouse || isAccountant) else (!isServerMode && isAdmin)
   val canManageUsers: Boolean get() = if (isServerMode) isOwner else (!isServerMode && isAdmin)
   val canManageRoles: Boolean get() = false
   val canReadAllReports: Boolean get() = if (isServerMode) isOwner else (!isServerMode && isAdmin)
@@ -438,7 +440,7 @@ class NexoViewModel(
       syncManager.pendingOpsFlow,
       syncManager.lastSyncError,
     ) { wh, mine, regs, ops, err ->
-      Penta(wh, mine, regs, ops.size, err)
+      Penta(wh, mine, regs, ops, err)
     }
     val adminData = combine(
       syncManager.serverUsers,
@@ -482,7 +484,8 @@ class NexoViewModel(
         warehouseStockByProductId = sc.first,
         myAssignedStockByProductId = sc.second,
         cashRegisters = sc.third,
-        pendingOpsCount = sc.fourth,
+        pendingOpsCount = sc.fourth.size,
+        pendingOperations = sc.fourth,
         lastSyncError = sc.fifth,
         serverUsers = ad.first,
         serverRoles = ad.second,
@@ -573,6 +576,80 @@ class NexoViewModel(
     }
 
     val cashSummary = repository.computeCashSummary(fin.fourth)
+    val mergedSales = if (inServerMode && srv.pendingOperations.isNotEmpty()) {
+      val productsById = base.third.associateBy { it.id }
+      val syncedOpIds = fin.first.map { it.sale.clientOperationId }.toSet()
+      val currencyCode = config?.currencyCode ?: "CUP"
+      val currencySymbol = config?.currencySymbol ?: "CUP "
+      val pendingSales = srv.pendingOperations.mapNotNull { op ->
+        if (op.operationType != "SALE" || op.operationId in syncedOpIds) return@mapNotNull null
+        val obj = runCatching { org.json.JSONObject(op.payloadJson) }.getOrNull() ?: return@mapNotNull null
+        val syntheticSaleId = -kotlin.math.abs(op.operationId.hashCode().toLong()).let { if (it == 0L) 1L else it }
+        val discount = obj.optLong("discount_cents", 0L)
+        val paid = obj.optLong("amount_paid_cents", 0L)
+        val method = obj.optString("payment_method", PaymentMethod.CASH.label)
+        val cust = obj.optString("customer_name", "")
+        val notes = obj.optString("notes", "")
+        val rawItems = obj.optJSONArray("items")
+        val itemsList = buildList {
+          if (rawItems != null) {
+            for (idx in 0 until rawItems.length()) {
+              val itemObj = rawItems.optJSONObject(idx) ?: continue
+              val pid = itemObj.optLong("product_id", 0L)
+              val qty = itemObj.optDouble("quantity", 0.0)
+              val prod = productsById[pid]
+              val unitPrice = prod?.salePriceCents ?: 0L
+              val unitCost = prod?.costPriceCents ?: 0L
+              add(
+                SaleItemEntity(
+                  id = syntheticSaleId * 100L - (idx + 1L),
+                  saleId = syntheticSaleId,
+                  productId = pid,
+                  productCodeSnapshot = prod?.code ?: "#$pid",
+                  productNameSnapshot = prod?.name ?: "Producto #$pid",
+                  quantity = qty,
+                  unitPriceCents = unitPrice,
+                  unitCostCents = unitCost,
+                  lineTotalCents = kotlin.math.round(unitPrice * qty).toLong(),
+                  lineCostCents = kotlin.math.round(unitCost * qty).toLong(),
+                )
+              )
+            }
+          }
+        }
+        val subtotal = itemsList.sumOf { it.lineTotalCents }
+        val totalCost = itemsList.sumOf { it.lineCostCents }
+        val total = (subtotal - discount).coerceAtLeast(0L)
+        val change = (paid - total).coerceAtLeast(0L)
+        SaleWithItems(
+          sale = SaleEntity(
+            id = syntheticSaleId,
+            receiptNumber = "PENDIENTE-${op.operationId.take(6).uppercase()}",
+            clientOperationId = op.operationId,
+            customerName = cust,
+            currencyCode = currencyCode,
+            currencySymbol = currencySymbol,
+            subtotalCents = subtotal,
+            discountCents = discount,
+            totalCents = total,
+            totalCostCents = totalCost,
+            grossProfitCents = total - totalCost,
+            paymentMethod = method,
+            paymentAccountId = obj.optLong("payment_account_id", 0L).takeIf { it > 0L },
+            amountPaidCents = paid,
+            changeCents = change,
+            notes = ("[Pendiente de sincronizar] $notes").trim(),
+            performedBy = session.username,
+            timestamp = op.createdAt,
+            shiftId = session.activeShiftId,
+          ),
+          items = itemsList,
+        )
+      }
+      pendingSales + fin.first
+    } else {
+      fin.first
+    }
 
     NexoAppState(
       authState = authState,
@@ -580,7 +657,7 @@ class NexoViewModel(
       users = users,
       products = base.third,
       movements = base.fourth,
-      sales = fin.first,
+      sales = mergedSales,
       purchases = if (inServerMode) srv.serverPurchases else fin.second,
       expenses = fin.third,
       cashMovements = fin.fourth,
@@ -930,6 +1007,14 @@ class NexoViewModel(
       manager.pullAll()
         .onSuccess { notify("Datos y permisos actualizados") }
         .onFailure { notify(it.message ?: "No se pudo actualizar ahora") }
+    }
+  }
+
+  fun onNetworkAvailable() {
+    val manager = syncManager ?: return
+    if (!appState.value.isServerMode) return
+    viewModelScope.launch {
+      manager.onNetworkAvailable()
     }
   }
 
@@ -1781,15 +1866,18 @@ class NexoViewModel(
     onDone: () -> Unit = {},
   ) {
     val manager = syncManager ?: return
-    if (!appState.value.canAssignInventory && !appState.value.canAuditClosing) {
+    if (!appState.value.canRecordShrinkage) {
       notify("No tienes permiso para registrar mermas.")
       return
     }
     if (_isBusy.value) return
+    val resolvedShiftId = manager.currentStoreShift.value?.takeIf { storeId == null || it.storeId == storeId }?.id
+      ?: manager.pendingClosings.value?.pending?.firstOrNull { storeId == null || it.storeId == storeId }?.id
+      ?: activeShift.value?.id
     viewModelScope.launch {
       _isBusy.value = true
       try {
-        manager.postShrinkage(storeId, productId, quantity, reason)
+        manager.postShrinkage(storeId, productId, quantity, reason, shiftId = resolvedShiftId)
           .onSuccess {
             val targetLabel = storeId?.let { id ->
               appState.value.stores.firstOrNull { it.id == id }?.name ?: "Tienda #$id"
@@ -2514,47 +2602,96 @@ class NexoViewModel(
             } else {
               closeSaleCart(0)
             }
-            val receiptNum = resp?.receiptNumber ?: "OFFLINE-${now % 100000}"
+            val receiptNum = resp?.receiptNumber ?: "PENDIENTE-${now % 100000}"
             val resolvedTotal = resp?.totalCents ?: (subtotal - discountCents).coerceAtLeast(0L)
             val resolvedChange = resp?.changeCents ?: (amountPaidCents - resolvedTotal).coerceAtLeast(0L)
-            val syntheticSale = SaleWithItems(
-              sale = SaleEntity(
-                id = resp?.saleId ?: now,
-                receiptNumber = receiptNum,
-                clientOperationId = "srv-$now",
-                customerName = customerName,
-                currencyCode = currencyCode,
-                currencySymbol = currencySymbol,
-                subtotalCents = resp?.subtotalCents ?: subtotal,
-                discountCents = resp?.discountCents ?: discountCents,
-                totalCents = resolvedTotal,
-                totalCostCents = totalCost,
-                grossProfitCents = resolvedTotal - totalCost,
-                paymentMethod = paymentMethod.label,
-                paymentAccountId = paymentAccountId,
-                amountPaidCents = amountPaidCents,
-                changeCents = resolvedChange,
-                notes = notes,
-                performedBy = user,
-                timestamp = now,
-                shiftId = activeShift.value?.id,
-              ),
-              items = cartSnapshot.map { entry ->
-                val lineTot = kotlin.math.round(entry.product.salePriceCents * entry.quantity).toLong()
-                val lineCost = kotlin.math.round(entry.product.costPriceCents * entry.quantity).toLong()
-                SaleItemEntity(
-                  saleId = resp?.saleId ?: now,
-                  productId = entry.product.id,
-                  productCodeSnapshot = entry.product.code,
-                  productNameSnapshot = entry.product.name,
-                  quantity = entry.quantity,
-                  unitPriceCents = entry.product.salePriceCents,
-                  unitCostCents = entry.product.costPriceCents,
-                  lineTotalCents = lineTot,
-                  lineCostCents = lineCost,
-                )
-              },
-            )
+            val syncedServerSale = resp?.saleId?.let { createdId ->
+              syncManager.serverSales.value.firstOrNull { it.id == createdId }
+            }
+            val syntheticSale = if (syncedServerSale != null) {
+              SaleWithItems(
+                sale = SaleEntity(
+                  id = syncedServerSale.id,
+                  receiptNumber = syncedServerSale.receiptNumber,
+                  clientOperationId = syncedServerSale.clientOperationId,
+                  customerName = syncedServerSale.customerName,
+                  currencyCode = syncedServerSale.currencyCode,
+                  currencySymbol = syncedServerSale.currencySymbol,
+                  subtotalCents = syncedServerSale.subtotalCents,
+                  discountCents = syncedServerSale.discountCents,
+                  totalCents = syncedServerSale.totalCents,
+                  totalCostCents = syncedServerSale.totalCostCents,
+                  grossProfitCents = syncedServerSale.grossProfitCents,
+                  paymentMethod = syncedServerSale.paymentMethod,
+                  paymentAccountId = syncedServerSale.paymentAccountId,
+                  paymentAccountLabel = syncedServerSale.paymentAccountLabel,
+                  amountPaidCents = syncedServerSale.amountPaidCents,
+                  changeCents = syncedServerSale.changeCents,
+                  notes = syncedServerSale.notes,
+                  performedBy = syncedServerSale.performedBy,
+                  timestamp = syncedServerSale.timestamp,
+                  shiftId = syncedServerSale.shiftId,
+                  returnedCents = syncedServerSale.returnedCents,
+                  returnedCostCents = syncedServerSale.returnedCostCents,
+                  returnNotes = syncedServerSale.returnNotes,
+                ),
+                items = syncedServerSale.items.mapIndexed { idx, it ->
+                  SaleItemEntity(
+                    id = if (it.id > 0L) it.id else -(idx + 1L),
+                    saleId = syncedServerSale.id,
+                    productId = it.productId,
+                    productCodeSnapshot = it.productCodeSnapshot,
+                    productNameSnapshot = it.productNameSnapshot,
+                    quantity = it.quantity,
+                    unitPriceCents = it.unitPriceCents,
+                    unitCostCents = it.unitCostCents,
+                    lineTotalCents = it.lineTotalCents,
+                    lineCostCents = it.lineCostCents,
+                    returnedQuantity = it.returnedQuantity,
+                  )
+                },
+              )
+            } else {
+              SaleWithItems(
+                sale = SaleEntity(
+                  id = resp?.saleId ?: -now,
+                  receiptNumber = receiptNum,
+                  clientOperationId = "srv-$now",
+                  customerName = customerName,
+                  currencyCode = currencyCode,
+                  currencySymbol = currencySymbol,
+                  subtotalCents = resp?.subtotalCents ?: subtotal,
+                  discountCents = resp?.discountCents ?: discountCents,
+                  totalCents = resolvedTotal,
+                  totalCostCents = totalCost,
+                  grossProfitCents = resolvedTotal - totalCost,
+                  paymentMethod = paymentMethod.label,
+                  paymentAccountId = paymentAccountId,
+                  amountPaidCents = amountPaidCents,
+                  changeCents = resolvedChange,
+                  notes = notes,
+                  performedBy = user,
+                  timestamp = now,
+                  shiftId = activeShift.value?.id,
+                ),
+                items = cartSnapshot.mapIndexed { idx, entry ->
+                  val lineTot = kotlin.math.round(entry.product.salePriceCents * entry.quantity).toLong()
+                  val lineCost = kotlin.math.round(entry.product.costPriceCents * entry.quantity).toLong()
+                  SaleItemEntity(
+                    id = -(idx + 1L),
+                    saleId = resp?.saleId ?: -now,
+                    productId = entry.product.id,
+                    productCodeSnapshot = entry.product.code,
+                    productNameSnapshot = entry.product.name,
+                    quantity = entry.quantity,
+                    unitPriceCents = entry.product.salePriceCents,
+                    unitCostCents = entry.product.costPriceCents,
+                    lineTotalCents = lineTot,
+                    lineCostCents = lineCost,
+                  )
+                },
+              )
+            }
             reconcileSaleCartsWithStock(syncManager.myAssignedStock.value)
             _lastCompletedSale.value = syntheticSale
             notify(
@@ -2618,9 +2755,20 @@ class NexoViewModel(
       try {
         if (appState.value.isServerMode && syncManager != null) {
           val saleWithItems = appState.value.sales.firstOrNull { it.sale.id == saleId }
+            ?: _lastCompletedSale.value?.takeIf { it.sale.id == saleId }
+          if (saleId <= 0L || saleWithItems?.sale?.receiptNumber?.startsWith("PENDIENTE-") == true) {
+            notify("Esta venta está pendiente de sincronizar. Conéctate a la red primero.")
+            return@launch
+          }
           val itemsMap = saleWithItems?.items?.associateBy { it.id }.orEmpty()
+          val itemsByProduct = saleWithItems?.items?.associateBy { it.productId }.orEmpty()
+          val saleItemIdsByPid = mutableMapOf<Long, Long>()
           val mappedItems = returnLines.mapNotNull { line ->
-            val pid = itemsMap[line.saleItemId]?.productId ?: line.saleItemId
+            val matched = itemsMap[line.saleItemId] ?: itemsByProduct[line.saleItemId]
+            val pid = matched?.productId ?: line.saleItemId
+            if (matched != null && matched.id > 0L) {
+              saleItemIdsByPid[pid] = matched.id
+            }
             if (pid > 0L && line.quantity > 0.0) pid to line.quantity else null
           }
           if (mappedItems.isEmpty()) {
@@ -2632,7 +2780,54 @@ class NexoViewModel(
             items = mappedItems,
             refundMethod = refundMethod.label,
             reason = reason,
+            restock = returnLines.any { it.restock },
+            saleItemIdsByProductId = saleItemIdsByPid,
           ).onSuccess {
+            val refreshed = syncManager.serverSales.value.firstOrNull { it.id == saleId }
+            if (refreshed != null && _lastCompletedSale.value?.sale?.id == saleId) {
+              _lastCompletedSale.value = SaleWithItems(
+                sale = SaleEntity(
+                  id = refreshed.id,
+                  receiptNumber = refreshed.receiptNumber,
+                  clientOperationId = refreshed.clientOperationId,
+                  customerName = refreshed.customerName,
+                  currencyCode = refreshed.currencyCode,
+                  currencySymbol = refreshed.currencySymbol,
+                  subtotalCents = refreshed.subtotalCents,
+                  discountCents = refreshed.discountCents,
+                  totalCents = refreshed.totalCents,
+                  totalCostCents = refreshed.totalCostCents,
+                  grossProfitCents = refreshed.grossProfitCents,
+                  paymentMethod = refreshed.paymentMethod,
+                  paymentAccountId = refreshed.paymentAccountId,
+                  paymentAccountLabel = refreshed.paymentAccountLabel,
+                  amountPaidCents = refreshed.amountPaidCents,
+                  changeCents = refreshed.changeCents,
+                  notes = refreshed.notes,
+                  performedBy = refreshed.performedBy,
+                  timestamp = refreshed.timestamp,
+                  shiftId = refreshed.shiftId,
+                  returnedCents = refreshed.returnedCents,
+                  returnedCostCents = refreshed.returnedCostCents,
+                  returnNotes = refreshed.returnNotes,
+                ),
+                items = refreshed.items.mapIndexed { idx, it ->
+                  SaleItemEntity(
+                    id = if (it.id > 0L) it.id else (refreshed.id * 1000L + idx + 1L),
+                    saleId = refreshed.id,
+                    productId = it.productId,
+                    productCodeSnapshot = it.productCodeSnapshot,
+                    productNameSnapshot = it.productNameSnapshot,
+                    quantity = it.quantity,
+                    unitPriceCents = it.unitPriceCents,
+                    unitCostCents = it.unitCostCents,
+                    lineTotalCents = it.lineTotalCents,
+                    lineCostCents = it.lineCostCents,
+                    returnedQuantity = it.returnedQuantity,
+                  )
+                },
+              )
+            }
             notify("Devolución registrada en la tienda")
             onDone()
           }.onFailure {

@@ -91,6 +91,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.core.LegalContent
 import com.example.core.SUPPORTED_CURRENCIES
@@ -489,13 +490,15 @@ private fun SettingsTab(
                 onClick = onSyncNow,
                 enabled = !isBusy && !state.isSyncing,
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier.weight(1f).widthIn(min = 136.dp).heightIn(min = 48.dp).testTag("settings_sync_now_button"),
               ) {
-                Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(
                   text = if (state.isSyncing) "Actualizando..." else "Actualizar ahora",
+                  fontSize = 12.sp,
+                  lineHeight = 15.sp,
                   maxLines = 2,
                   textAlign = TextAlign.Center,
                 )
@@ -504,12 +507,12 @@ private fun SettingsTab(
                 onClick = onDisconnectServer,
                 enabled = !isBusy,
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier.weight(1f).widthIn(min = 136.dp).heightIn(min = 48.dp).testTag("settings_disconnect_server_button"),
               ) {
-                Icon(Icons.Outlined.LinkOff, contentDescription = null, modifier = Modifier.size(18.dp), tint = nexo.loss)
+                Icon(Icons.Outlined.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp), tint = nexo.loss)
                 Spacer(Modifier.width(6.dp))
-                Text("Cambiar servidor", color = nexo.loss, maxLines = 2, textAlign = TextAlign.Center)
+                Text("Cambiar servidor", color = nexo.loss, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 2, textAlign = TextAlign.Center)
               }
             }
           }
@@ -1019,22 +1022,22 @@ private fun SettingsTab(
             OutlinedButton(
               onClick = { legalTab = 0; showLegalDialog = true },
               shape = RoundedCornerShape(12.dp),
-              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
               modifier = Modifier.weight(1f).widthIn(min = 136.dp).heightIn(min = 48.dp).testTag("settings_about_button"),
             ) {
-              Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(18.dp))
+              Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(6.dp))
-              Text("Sobre nosotros", maxLines = 2, textAlign = TextAlign.Center)
+              Text("Sobre nosotros", fontSize = 12.sp, lineHeight = 15.sp, maxLines = 2, textAlign = TextAlign.Center)
             }
             OutlinedButton(
               onClick = { legalTab = 1; showLegalDialog = true },
               shape = RoundedCornerShape(12.dp),
-              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
               modifier = Modifier.weight(1f).widthIn(min = 136.dp).heightIn(min = 48.dp).testTag("settings_privacy_button"),
             ) {
-              Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
+              Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(6.dp))
-              Text("Política de privacidad", maxLines = 2, textAlign = TextAlign.Center)
+              Text("Política de privacidad", fontSize = 12.sp, lineHeight = 15.sp, maxLines = 2, textAlign = TextAlign.Center)
             }
           }
           Text(
@@ -1455,23 +1458,23 @@ private fun UsersManagementTab(
                     onClick = { editTarget = user },
                     enabled = !isBusy,
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("user_edit_${user.username}"),
                   ) {
                     Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Editar", maxLines = 1)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Editar", fontSize = 12.sp, maxLines = 1)
                   }
                   OutlinedButton(
                     onClick = { resetTarget = user.id to user.displayName },
                     enabled = !isBusy,
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("user_reset_password_${user.username}"),
                   ) {
                     Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Clave", maxLines = 1)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Clave", fontSize = 12.sp, maxLines = 1)
                   }
                   if (user.id != state.currentUserId) {
                     IconButton(
@@ -1543,19 +1546,19 @@ private fun UsersManagementTab(
                     onClick = { onSetUserActive(user.id, !user.isActive) },
                     enabled = !isBusy,
                     shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier.weight(1f).widthIn(min = 132.dp).heightIn(min = 48.dp).testTag("user_toggle_active_${user.username}"),
                   ) {
-                    Text(if (user.isActive) "Desactivar" else "Reactivar", maxLines = 2, textAlign = TextAlign.Center)
+                    Text(if (user.isActive) "Desactivar" else "Reactivar", fontSize = 12.sp, lineHeight = 15.sp, maxLines = 2, textAlign = TextAlign.Center)
                   }
                   OutlinedButton(
                     onClick = { resetTarget = user.id to user.displayName },
                     enabled = !isBusy,
                     shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier.weight(1f).widthIn(min = 132.dp).heightIn(min = 48.dp).testTag("user_reset_password_${user.username}"),
                   ) {
-                    Text("Cambiar PIN", maxLines = 2, textAlign = TextAlign.Center)
+                    Text("Cambiar PIN", fontSize = 12.sp, lineHeight = 15.sp, maxLines = 2, textAlign = TextAlign.Center)
                   }
                 }
               }

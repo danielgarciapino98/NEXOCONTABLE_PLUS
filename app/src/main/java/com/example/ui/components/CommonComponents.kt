@@ -112,9 +112,10 @@ fun rememberNexoImageRequest(
   serverBaseUrl: String = "",
   authToken: String = "",
   sizePx: Int = 256,
+  cacheKeyHint: Long = 0L,
 ): ImageRequest? {
   val context = LocalContext.current
-  return remember(pathOrUrl, serverBaseUrl, authToken, sizePx, context) {
+  return remember(pathOrUrl, serverBaseUrl, authToken, sizePx, cacheKeyHint, context) {
     val raw = pathOrUrl?.trim().orEmpty()
     if (raw.isEmpty()) {
       null
@@ -148,6 +149,8 @@ fun rememberNexoImageRequest(
           val builder = ImageRequest.Builder(context)
             .data(resolvedUrl)
             .size(sizePx)
+            .memoryCacheKey("$resolvedUrl#$cacheKeyHint")
+            .diskCacheKey("$resolvedUrl#$cacheKeyHint")
             .crossfade(false)
           val cleanBase = serverBaseUrl.trim().trimEnd('/')
           if (authToken.isNotBlank() && (cleanBase.isEmpty() || resolvedUrl.startsWith(cleanBase, ignoreCase = true))) {
@@ -170,6 +173,7 @@ fun ProductThumbnail(
   modifier: Modifier = Modifier,
   serverBaseUrl: String = "",
   authToken: String = "",
+  cacheKeyHint: Long = 0L,
 ) {
   val pxSize = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(96) }
   val request = rememberNexoImageRequest(
@@ -177,6 +181,7 @@ fun ProductThumbnail(
     serverBaseUrl = serverBaseUrl,
     authToken = authToken,
     sizePx = pxSize,
+    cacheKeyHint = cacheKeyHint,
   )
   Box(
     modifier = modifier

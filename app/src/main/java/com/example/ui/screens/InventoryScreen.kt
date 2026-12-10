@@ -598,7 +598,7 @@ fun InventoryScreen(
                       shape = RoundedCornerShape(12.dp),
                       contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                       modifier = Modifier
-                        .weight(1f)
+                        .fillMaxWidth()
                         .heightIn(min = 48.dp)
                         .testTag("inventory_transfer_btn"),
                     ) {
@@ -606,29 +606,11 @@ fun InventoryScreen(
                       Spacer(Modifier.width(6.dp))
                       Text(
                         text = "Transferir mercancía",
-                        maxLines = 1,
+                        fontSize = 13.sp,
+                        lineHeight = 16.sp,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                      )
-                    }
-                    OutlinedButton(
-                      onClick = {
-                        preselectedShrinkageProduct = null
-                        showShrinkageDialog = true
-                      },
-                      enabled = !isBusy && state.products.isNotEmpty(),
-                      shape = RoundedCornerShape(12.dp),
-                      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                      modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("inventory_shrinkage_btn"),
-                    ) {
-                      Icon(Icons.Outlined.ReportProblem, contentDescription = null, modifier = Modifier.size(18.dp))
-                      Spacer(Modifier.width(6.dp))
-                      Text(
-                        text = "Registrar merma",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
                       )
                     }
                   }
@@ -680,7 +662,7 @@ fun InventoryScreen(
               Card(
                 modifier = Modifier.fillMaxWidth().combinedClickable(
                   onClick = {},
-                  onLongClick = { if (canWrite || state.canWriteWarehouse || state.canAssignInventory) menuProduct = product },
+                  onLongClick = { if (canWrite || state.canWriteWarehouse || state.canAssignInventory || state.canRecordShrinkage) menuProduct = product },
                 ),
                 shape = MaterialTheme.shapes.medium,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -700,6 +682,7 @@ fun InventoryScreen(
                       size = 52.dp,
                       serverBaseUrl = state.serverBaseUrl,
                       authToken = state.authToken,
+                      cacheKeyHint = product.updatedAt,
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -1187,7 +1170,7 @@ fun InventoryScreen(
               }, modifier = Modifier.fillMaxWidth()) { Text("Editar producto") }
             }
             if (state.isServerMode) {
-              if (state.canAssignInventory) {
+              if (state.canRecordShrinkage) {
                 Button(onClick = {
                   preselectedShrinkageProduct = p
                   showShrinkageDialog = true

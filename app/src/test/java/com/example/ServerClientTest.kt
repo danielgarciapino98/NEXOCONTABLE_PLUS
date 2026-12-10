@@ -957,4 +957,92 @@ class ServerClientTest {
       server.stop(0)
     }
   }
+
+  @Test
+  fun `uploadProductImage, postSaleReturn, and postShrinkage handle fallback fields and routes`() = runBlocking {
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    var receivedFileUpload = false
+    var receivedReturnPayload = ""
+    var receivedShrinkageShiftFallback = false
+
+    server.createContext("/products/12/image") { ex ->
+      val bodyBytes = ex.requestBody.readBytes()
+      val text = bodyBytes.toString(Charsets.UTF_8)
+      if (text.contains("name=\"image\"")) {
+        val err = """{"detail":"field image required? try file"}"""
+        ex.sendResponseHeaders(422, err.toByteArray().size.toLong())
+        ex.responseBody.use { it.write(err.toByteArray()) }
+      } else if (text.contains("name=\"file\"")) {
+        receivedFileUpload = true
+        val ok = """{"image_url":"/media/products/12.png"}"""
+        ex.sendResponseHeaders(200, ok.toByteArray().size.toLong())
+        ex.responseBody.use { it.write(ok.toByteArray()) }
+      } else {
+        ex.sendResponseHeaders(400, 0)
+      }
+    }
+
+    server.createContext("/sales/88/return") { ex ->
+      val err = """{"detail":"Not Found"}"""
+      ex.sendResponseHeaders(404, err.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(err.toByteArray()) }
+    }
+    server.createContext("/sales/88/returns") { ex ->
+      receivedReturnPayload = ex.requestBody.bufferedReader().readText()
+      val ok = """{"return_id":7,"refund_cents":500,"duplicate":false}"""
+      ex.sendResponseHeaders(200, ok.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(ok.toByteArray()) }
+    }
+
+    server.createContext("/inventory/shrinkage") { ex ->
+      val err = """{"detail":"Permiso requerido"}"""
+      ex.sendResponseHeaders(403, err.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(err.toByteArray()) }
+    }
+    server.createContext("/closings/store-shifts/33/shrinkage") { ex ->
+      receivedShrinkageShiftFallback = true
+      val ok = """{"ok":true,"duplicate":false}"""
+      ex.sendResponseHeaders(200, ok.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(ok.toByteArray()) }
+    }
+    server.start()
+
+    try {
+      val baseUrl = "http://127.0.0.1:${server.address.port}"
+      val client = NexoApiClient()
+
+      val fakePng = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+      val imgRes = client.uploadProductImage(baseUrl, "tok", 12L, fakePng, null).getOrThrow()
+      assertTrue(receivedFileUpload)
+      assertEquals("/media/products/12.png", imgRes)
+
+      val retRes = client.postSaleReturn(
+        baseUrl = baseUrl,
+        token = "tok",
+        saleId = 88L,
+        operationId = "ret-op-1",
+        items = listOf(com.example.data.remote.NexoApiClient.SaleReturnItemRequest(productId = 5L, quantity = 1.0, restock = true, saleItemId = 90L)),
+        refundMethod = "Efectivo",
+        reason = "Defectuoso",
+      ).getOrThrow()
+      assertEquals(7L, retRes.returnId)
+      assertTrue(receivedReturnPayload.contains("ret-op-1"))
+      assertTrue(receivedReturnPayload.contains("\"restock\":true"))
+
+      val shrinkRes = client.postShrinkage(
+        baseUrl = baseUrl,
+        token = "tok",
+        operationId = "shr-1",
+        storeId = 1L,
+        productId = 5L,
+        quantity = 2.0,
+        reason = "Rotura",
+        shiftId = 33L,
+      ).getOrThrow()
+      assertTrue(shrinkRes.ok)
+      assertTrue(receivedShrinkageShiftFallback)
+    } finally {
+      server.stop(0)
+    }
+  }
 }

@@ -2458,10 +2458,12 @@ class NexoRepository(
           ?: sp.stock
           ?: existing?.stock
           ?: 0.0
-        val remoteImg = ServerJsonParser.resolveMediaUrl(serverBaseUrl, sp.imageUrl)
+        val remoteImg = sp.imageUrl?.takeIf { it.startsWith("data:", ignoreCase = true) }
+          ?: ServerJsonParser.resolveMediaUrl(serverBaseUrl, sp.imageUrl)
         val localExisting = existing?.imagePath?.takeIf { path ->
           !path.startsWith("http://", ignoreCase = true) &&
             !path.startsWith("https://", ignoreCase = true) &&
+            !path.startsWith("data:", ignoreCase = true) &&
             File(path).exists()
         }
         val resolvedImagePath = remoteImg ?: localExisting

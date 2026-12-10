@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -50,6 +52,7 @@ data class ServerSyncSnapshot(
   val serverPurchases: List<PurchaseWithItems> = emptyList(),
   val serverOverview: ServerOverviewDto? = null,
   val pendingOpsCount: Int = 0,
+  val pendingOperations: List<PendingSyncOperation> = emptyList(),
   val lastSyncError: String? = null,
 )
 
@@ -60,6 +63,7 @@ class NexoSyncManager(
   private val repository: NexoRepository,
 ) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val flushMutex = Mutex()
   private var periodicJob: Job? = null
 
   val sessionFlow: Flow<ServerSessionConfig> = serverPreferences.configFlow
@@ -157,6 +161,15 @@ class NexoSyncManager(
         }
         delay(AUTO_SYNC_INTERVAL_MS)
       }
+    }
+  }
+
+  suspend fun onNetworkAvailable() {
+    val cfg = serverPreferences.getConfig()
+    if (!cfg.isAuthenticated || cfg.pendingInitialSetup) return
+    runCatching {
+      flushPendingOperationsInternal(cfg)
+      pullIncrementalOrFull()
     }
   }
 
@@ -516,17 +529,25 @@ class NexoSyncManager(
           nextStoreInv[stId] = items.associate { it.productId to it.quantity }.toMutableMap()
         }
       }
-      _storeInventoryByStoreId.value = nextStoreInv.mapValues { it.value.toMap() }
+      val pendingSalesOps = serverPreferences.getPendingOperations().filter { it.operationType == "SALE" }
+      val adjustedStoreInv = nextStoreInv.mapValues { (stId, invMap) ->
+        applyQueuedSaleStockDeductions(stId, invMap, pendingSalesOps)
+      }
+      _storeInventoryByStoreId.value = adjustedStoreInv
 
       // Seller active stock for POS
-      val storeStockForActive = resolvedStoreId?.let { nextStoreInv[it] }
+      val storeStockForActive = resolvedStoreId?.let { adjustedStoreInv[it] }
       if (storeStockForActive != null) {
         _myAssignedStock.value = storeStockForActive
         if (warehouseMap == null) warehouseMap = storeStockForActive
       } else {
         val assignedItems = apiClient.getMyInventory(cfg.serverBaseUrl, cfg.authToken).getOrNull()
         if (assignedItems != null) {
-          val assignedMap = assignedItems.associate { it.productId to it.quantity }
+          val assignedMap = applyQueuedSaleStockDeductions(
+            storeId = resolvedStoreId,
+            baseMap = assignedItems.associate { it.productId to it.quantity },
+            pendingSales = pendingSalesOps,
+          )
           _myAssignedStock.value = assignedMap
           if (warehouseMap == null) warehouseMap = assignedMap
         }
@@ -586,30 +607,8 @@ class NexoSyncManager(
       }
 
       if (isOwner || isSeller) {
-        val shiftRes = apiClient.getCurrentShift(cfg.serverBaseUrl, cfg.authToken, resolvedStoreId)
-        shiftRes.onSuccess { shift ->
-          val activeShift = shift?.takeIf {
-            it.status.equals("OPEN", ignoreCase = true) ||
-              it.status.equals("CLOSING_GRACE", ignoreCase = true)
-          }
-          _currentStoreShift.value = shift
-          if (activeShift != null) {
-            serverPreferences.saveActiveShift(
-              shiftId = activeShift.id,
-              registerId = activeShift.storeId,
-              openedAt = activeShift.openedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
-              openingCashCents = activeShift.openingCashCents,
-            )
-            repository.upsertSyncedWorkShift(
-              shiftId = activeShift.id,
-              username = activeShift.openedBy.ifBlank { me.username },
-              openingCashCents = activeShift.openingCashCents,
-              openedAt = activeShift.openedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
-              notes = activeShift.notes,
-            )
-          } else if (activeCfg.activeShiftId != null) {
-            serverPreferences.saveActiveShift(null, null)
-          }
+        apiClient.getCurrentShift(cfg.serverBaseUrl, cfg.authToken, resolvedStoreId).onSuccess { shift ->
+          syncActiveShiftState(shift, me.username)
         }
       } else {
         _currentStoreShift.value = null
@@ -749,7 +748,16 @@ class NexoSyncManager(
         repository.replaceSyncedPaymentAccounts(delta.paymentAccounts, cfg.serverBaseUrl)
       } else {
         apiClient.getPaymentAccounts(cfg.serverBaseUrl, cfg.authToken).onSuccess { accounts ->
-          repository.replaceSyncedPaymentAccounts(accounts, cfg.serverBaseUrl)
+          if (accounts.isNotEmpty()) {
+            repository.replaceSyncedPaymentAccounts(accounts, cfg.serverBaseUrl)
+          } else {
+            val biz = apiClient.getBusinessConfig(cfg.serverBaseUrl, cfg.authToken).getOrNull()
+            if (biz != null && biz.paymentAccounts.isNotEmpty()) {
+              repository.replaceSyncedPaymentAccounts(biz.paymentAccounts, cfg.serverBaseUrl)
+            } else {
+              repository.replaceSyncedPaymentAccounts(emptyList(), cfg.serverBaseUrl)
+            }
+          }
         }
       }
       if (delta.stores.isNotEmpty()) {
@@ -770,18 +778,26 @@ class NexoSyncManager(
       val activeCfg = serverPreferences.getConfig()
       val activeStoreId = activeCfg.activeStoreId ?: me.assignedStoreIds.firstOrNull()
 
+      val pendingSalesOps = serverPreferences.getPendingOperations().filter { it.operationType == "SALE" }
       if (delta.storeInventory.isNotEmpty()) {
         val next = _storeInventoryByStoreId.value.mapValues { it.value.toMutableMap() }.toMutableMap()
         delta.storeInventory.forEach { item ->
           next.getOrPut(item.storeId) { mutableMapOf() }[item.productId] = item.quantity
         }
-        _storeInventoryByStoreId.value = next.mapValues { it.value.toMap() }
+        val adjusted = next.mapValues { (stId, invMap) ->
+          applyQueuedSaleStockDeductions(stId, invMap, pendingSalesOps)
+        }
+        _storeInventoryByStoreId.value = adjusted
         activeStoreId?.let { stId ->
-          next[stId]?.let { _myAssignedStock.value = it.toMap() }
+          adjusted[stId]?.let { _myAssignedStock.value = it }
         }
       } else if (isSeller && activeStoreId != null) {
         apiClient.getStoreInventory(cfg.serverBaseUrl, cfg.authToken, activeStoreId).onSuccess { items ->
-          val map = items.associate { it.productId to it.quantity }
+          val map = applyQueuedSaleStockDeductions(
+            storeId = activeStoreId,
+            baseMap = items.associate { it.productId to it.quantity },
+            pendingSales = pendingSalesOps,
+          )
           val next = _storeInventoryByStoreId.value.toMutableMap()
           next[activeStoreId] = map
           _storeInventoryByStoreId.value = next
@@ -828,21 +844,7 @@ class NexoSyncManager(
 
       if (isOwner || isSeller) {
         apiClient.getCurrentShift(cfg.serverBaseUrl, cfg.authToken, activeStoreId).onSuccess { shift ->
-          val activeShift = shift?.takeIf {
-            it.status.equals("OPEN", ignoreCase = true) ||
-              it.status.equals("CLOSING_GRACE", ignoreCase = true)
-          }
-          _currentStoreShift.value = shift
-          if (activeShift != null) {
-            serverPreferences.saveActiveShift(
-              shiftId = activeShift.id,
-              registerId = activeShift.storeId,
-              openedAt = activeShift.openedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
-              openingCashCents = activeShift.openingCashCents,
-            )
-          } else if (activeCfg.activeShiftId != null) {
-            serverPreferences.saveActiveShift(null, null)
-          }
+          syncActiveShiftState(shift, me.username)
         }
       }
 
@@ -869,28 +871,98 @@ class NexoSyncManager(
     }
   }
 
-  private suspend fun flushPendingOperationsInternal(cfg: ServerSessionConfig) {
-    val ops = serverPreferences.getPendingOperations()
-    if (ops.isEmpty()) return
-    for (op in ops) {
-      val res: Result<Unit> = when (op.operationType) {
-        "SALE" -> apiClient.postSaleRaw(cfg.serverBaseUrl, cfg.authToken, op.payloadJson).map { Unit }
-        "EXPENSE" -> apiClient.postExpenseRaw(cfg.serverBaseUrl, cfg.authToken, op.payloadJson).map { Unit }
-        "WAREHOUSE_RECEIPT" -> apiClient.postWarehouseReceiptRaw(cfg.serverBaseUrl, cfg.authToken, op.payloadJson)
-        "ASSIGNMENT" -> apiClient.postAssignmentRaw(cfg.serverBaseUrl, cfg.authToken, op.payloadJson)
-        "TRANSFER" -> apiClient.postTransferRaw(cfg.serverBaseUrl, cfg.authToken, op.payloadJson)
-        else -> Result.success(Unit)
+  private suspend fun syncActiveShiftState(shift: ServerStoreShiftDto?, fallbackUsername: String) {
+    _currentStoreShift.value = shift
+    val activeShift = shift?.takeIf {
+      it.status.equals("OPEN", ignoreCase = true) ||
+        it.status.equals("CLOSING_GRACE", ignoreCase = true)
+    }
+    if (activeShift != null) {
+      val openedAtMs = activeShift.openedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+      serverPreferences.saveActiveShift(
+        shiftId = activeShift.id,
+        registerId = activeShift.storeId,
+        openedAt = openedAtMs,
+        openingCashCents = activeShift.openingCashCents,
+      )
+      repository.upsertSyncedWorkShift(
+        shiftId = activeShift.id,
+        username = activeShift.openedBy.ifBlank { fallbackUsername },
+        openingCashCents = activeShift.openingCashCents,
+        openedAt = openedAtMs,
+        notes = activeShift.notes,
+      )
+    } else if (serverPreferences.getConfig().activeShiftId != null) {
+      serverPreferences.saveActiveShift(null, null)
+    }
+  }
+
+  private fun applyQueuedSaleStockDeductions(
+    storeId: Long?,
+    baseMap: Map<Long, Double>,
+    pendingSales: List<PendingSyncOperation>,
+  ): Map<Long, Double> {
+    if (pendingSales.isEmpty()) return baseMap
+    val adjusted = baseMap.toMutableMap()
+    for (op in pendingSales) {
+      if (op.operationType != "SALE") continue
+      val obj = runCatching { JSONObject(op.payloadJson) }.getOrNull() ?: continue
+      val opStoreId = obj.optLong("store_id", 0L).takeIf { it > 0L }
+      if (storeId != null && opStoreId != null && opStoreId != storeId) continue
+      val items = obj.optJSONArray("items") ?: continue
+      for (i in 0 until items.length()) {
+        val item = items.optJSONObject(i) ?: continue
+        val pid = item.optLong("product_id", 0L)
+        val qty = item.optDouble("quantity", 0.0)
+        if (pid > 0L && qty > 0.0) {
+          adjusted[pid] = ((adjusted[pid] ?: 0.0) - qty).coerceAtLeast(0.0)
+        }
       }
-      if (res.isSuccess) {
-        serverPreferences.removePendingOperation(op.operationId)
-      } else {
-        val err = res.exceptionOrNull()
-        if (err is IOException) {
-          throw err
-        } else if (err is ApiHttpException && err.statusCode in 400..499 && err.statusCode != 401) {
+    }
+    return adjusted
+  }
+
+  private suspend fun flushPendingOperationsInternal(cfg: ServerSessionConfig) {
+    flushMutex.withLock {
+      val ops = serverPreferences.getPendingOperations()
+      if (ops.isEmpty()) return
+      for (op in ops) {
+        val res: Result<Unit> = when (op.operationType) {
+          "SALE" -> apiClient.postSaleRaw(cfg.serverBaseUrl, cfg.authToken, op.payloadJson).map { Unit }
+          "EXPENSE" -> apiClient.postExpenseRaw(cfg.serverBaseUrl, cfg.authToken, op.payloadJson).map { Unit }
+          "WAREHOUSE_RECEIPT" -> apiClient.postWarehouseReceiptRaw(cfg.serverBaseUrl, cfg.authToken, op.payloadJson)
+          "ASSIGNMENT" -> apiClient.postAssignmentRaw(cfg.serverBaseUrl, cfg.authToken, op.payloadJson)
+          "TRANSFER" -> apiClient.postTransferRaw(cfg.serverBaseUrl, cfg.authToken, op.payloadJson)
+          else -> Result.success(Unit)
+        }
+        if (res.isSuccess) {
           serverPreferences.removePendingOperation(op.operationId)
-        } else if (err != null) {
-          throw err
+        } else {
+          val err = res.exceptionOrNull()
+          if (err is IOException) {
+            throw err
+          } else if (err is ApiHttpException && err.statusCode in 400..499 && err.statusCode != 401) {
+            val msgLower = (err.message ?: "").lowercase()
+            val isIdempotentDuplicate =
+              msgLower.contains("duplicat") ||
+                msgLower.contains("duplicad") ||
+                msgLower.contains("already") ||
+                msgLower.contains("ya existe")
+            val isRecoverableShiftOrCycle =
+              msgLower.contains("turno") ||
+                msgLower.contains("shift") ||
+                msgLower.contains("ciclo") ||
+                msgLower.contains("cycle") ||
+                msgLower.contains("abierto") ||
+                msgLower.contains("cerrad")
+            if (isIdempotentDuplicate || (op.operationType != "SALE" && !isRecoverableShiftOrCycle)) {
+              serverPreferences.removePendingOperation(op.operationId)
+            } else {
+              _lastSyncError.value = "Operación pendiente (${op.operationType}): ${err.message}"
+            }
+          } else if (err != null) {
+            throw err
+          }
         }
       }
     }
@@ -904,29 +976,20 @@ class NexoSyncManager(
     }
     val cfg = serverPreferences.getConfig()
     if (cfg.isAuthenticated) {
+      val pendingSalesOps = serverPreferences.getPendingOperations().filter { it.operationType == "SALE" }
       apiClient.getStoreInventory(cfg.serverBaseUrl, cfg.authToken, storeId).onSuccess { items ->
-        val map = items.associate { it.productId to it.quantity }
+        val map = applyQueuedSaleStockDeductions(
+          storeId = storeId,
+          baseMap = items.associate { it.productId to it.quantity },
+          pendingSales = pendingSalesOps,
+        )
         _myAssignedStock.value = map
         val nextMap = _storeInventoryByStoreId.value.toMutableMap()
         nextMap[storeId] = map
         _storeInventoryByStoreId.value = nextMap
       }
       apiClient.getCurrentShift(cfg.serverBaseUrl, cfg.authToken, storeId).onSuccess { shift ->
-        _currentStoreShift.value = shift
-        val activeShift = shift?.takeIf {
-          it.status.equals("OPEN", ignoreCase = true) ||
-            it.status.equals("CLOSING_GRACE", ignoreCase = true)
-        }
-        if (activeShift != null) {
-          serverPreferences.saveActiveShift(
-            shiftId = activeShift.id,
-            registerId = activeShift.storeId,
-            openedAt = activeShift.openedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
-            openingCashCents = activeShift.openingCashCents,
-          )
-        } else {
-          serverPreferences.saveActiveShift(null, null)
-        }
+        syncActiveShiftState(shift, cfg.username)
       }
     }
   }
@@ -1185,7 +1248,15 @@ class NexoSyncManager(
   ) {
     val directRes = apiClient.getPaymentAccounts(cfg.serverBaseUrl, cfg.authToken)
     val remoteList = when {
-      directRes.isSuccess -> directRes.getOrNull()
+      directRes.isSuccess -> {
+        val list = directRes.getOrNull().orEmpty()
+        when {
+          list.isNotEmpty() -> list
+          delta != null && delta.paymentAccounts.isNotEmpty() -> delta.paymentAccounts
+          remoteBiz != null && remoteBiz.paymentAccounts.isNotEmpty() -> remoteBiz.paymentAccounts
+          else -> list
+        }
+      }
       delta != null && delta.paymentAccounts.isNotEmpty() -> delta.paymentAccounts
       remoteBiz != null && remoteBiz.paymentAccounts.isNotEmpty() -> remoteBiz.paymentAccounts
       else -> null
@@ -1195,10 +1266,9 @@ class NexoSyncManager(
     }
   }
 
-  private suspend fun mirrorPaymentAccountsToBusiness(cfg: ServerSessionConfig) {
-    val biz = apiClient.getBusinessConfig(cfg.serverBaseUrl, cfg.authToken).getOrNull() ?: return
+  private suspend fun localPaymentAccountsAsServerDtos(): List<ServerPaymentAccountDto> {
     val currentAccounts = repository.paymentAccountsFlow.first()
-    val dtos = currentAccounts.map { acc ->
+    return currentAccounts.map { acc ->
       val qrB64 = acc.qrImagePath?.takeIf { !it.startsWith("http") && !it.startsWith("data:") }?.let { path ->
         runCatching {
           val file = java.io.File(path)
@@ -1213,7 +1283,7 @@ class NexoSyncManager(
         lastFourDigits = acc.lastFourDigits,
         phoneNumber = acc.phoneNumber,
         currencyCode = acc.currencyCode,
-        qrUrl = acc.qrImagePath?.takeIf { it.startsWith("http") || it.startsWith("/") && !it.startsWith("/data/") },
+        qrUrl = acc.qrImagePath?.takeIf { it.startsWith("http") || (it.startsWith("/") && !it.startsWith("/data/")) },
         qrBase64 = qrB64,
         supportsTransfer = acc.supportsTransfer,
         supportsTransfermovil = acc.supportsTransfermovil,
@@ -1221,6 +1291,11 @@ class NexoSyncManager(
         createdAt = acc.createdAt,
       )
     }
+  }
+
+  private suspend fun mirrorPaymentAccountsToBusiness(cfg: ServerSessionConfig) {
+    val biz = apiClient.getBusinessConfig(cfg.serverBaseUrl, cfg.authToken).getOrNull() ?: return
+    val dtos = localPaymentAccountsAsServerDtos()
     apiClient.updateBusinessConfig(
       baseUrl = cfg.serverBaseUrl,
       token = cfg.authToken,
@@ -1355,6 +1430,7 @@ class NexoSyncManager(
     productId: Long,
     quantity: Double,
     reason: String,
+    shiftId: Long? = null,
   ): Result<Unit> = runCatching {
     val cfg = serverPreferences.getConfig()
     val opId = UUID.randomUUID().toString()
@@ -1366,6 +1442,7 @@ class NexoSyncManager(
       productId = productId,
       quantity = quantity,
       reason = reason,
+      shiftId = shiftId,
     ).getOrThrow()
     pullAll()
   }
@@ -1437,13 +1514,34 @@ class NexoSyncManager(
     notes: String,
   ): Result<ServerShiftOpenResponse> = runCatching {
     val cfg = serverPreferences.getConfig()
-    val resp = apiClient.openShift(
+    val firstAttempt = apiClient.openShift(
       baseUrl = cfg.serverBaseUrl,
       token = cfg.authToken,
       registerId = registerId,
       openingCashCents = openingCashCents,
       notes = notes,
-    ).getOrThrow()
+    )
+    val resp = if (firstAttempt.isSuccess) {
+      firstAttempt.getOrThrow()
+    } else {
+      val err = firstAttempt.exceptionOrNull()
+      val msgLower = (err?.message ?: "").lowercase()
+      val needsCycle = err is ApiHttpException &&
+        err.statusCode in listOf(400, 404, 409, 422) &&
+        (msgLower.contains("ciclo") || msgLower.contains("cycle") || msgLower.contains("global"))
+      if (needsCycle) {
+        apiClient.openCycle(cfg.serverBaseUrl, cfg.authToken, "Auto")
+        apiClient.openShift(
+          baseUrl = cfg.serverBaseUrl,
+          token = cfg.authToken,
+          registerId = registerId,
+          openingCashCents = openingCashCents,
+          notes = notes,
+        ).getOrThrow()
+      } else {
+        throw (err ?: IllegalStateException("No se pudo abrir el turno"))
+      }
+    }
     val resolvedStoreId = resp.storeId.takeIf { it > 0L } ?: registerId
     val now = System.currentTimeMillis()
     serverPreferences.saveActiveShift(resp.shiftId, resolvedStoreId, now, openingCashCents)
@@ -1652,6 +1750,8 @@ class NexoSyncManager(
     items: List<Pair<Long, Double>>,
     refundMethod: String,
     reason: String,
+    restock: Boolean = true,
+    saleItemIdsByProductId: Map<Long, Long> = emptyMap(),
   ): Result<Unit> = runCatching {
     val cfg = serverPreferences.getConfig()
     val opId = UUID.randomUUID().toString()
@@ -1663,6 +1763,8 @@ class NexoSyncManager(
       items = items,
       refundMethod = refundMethod,
       reason = reason,
+      restock = restock,
+      saleItemIdsByProductId = saleItemIdsByProductId,
     ).getOrThrow()
     pullAll()
   }
@@ -2075,6 +2177,9 @@ class NexoSyncManager(
 
     val cfg = serverPreferences.getConfig()
     if (cfg.isAuthenticated) {
+      val preservedAccounts = localPaymentAccountsAsServerDtos().ifEmpty {
+        apiClient.getBusinessConfig(cfg.serverBaseUrl, cfg.authToken).getOrNull()?.paymentAccounts.orEmpty()
+      }
       val remoteRes = apiClient.updateBusinessConfig(
         baseUrl = cfg.serverBaseUrl,
         token = cfg.authToken,
@@ -2085,6 +2190,7 @@ class NexoSyncManager(
         dateFormatPattern = dateFormatPattern,
         reportHeaderInfo = reportHeaderInfo,
         reportFooterNote = reportFooterNote,
+        paymentAccounts = preservedAccounts,
       )
       remoteRes.onFailure { err ->
         if (err !is ApiHttpException || (err.statusCode != 404 && err.statusCode != 405)) {

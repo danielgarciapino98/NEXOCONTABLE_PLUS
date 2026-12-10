@@ -364,17 +364,19 @@ private fun SellerShiftExpensesScreen(
                 onClick = { showNewExpense = true },
                 enabled = !isBusy && activeShift != null,
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier
                   .weight(1f)
                   .widthIn(min = 136.dp)
                   .heightIn(min = 48.dp)
                   .testTag("seller_new_expense_button"),
               ) {
-                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(
                   text = "Registrar gasto",
+                  fontSize = 12.sp,
+                  lineHeight = 15.sp,
                   maxLines = 2,
                   overflow = TextOverflow.Ellipsis,
                   textAlign = TextAlign.Center,
@@ -385,7 +387,7 @@ private fun SellerShiftExpensesScreen(
               onClick = { showExpenseHistory = true },
               enabled = !isBusy,
               shape = RoundedCornerShape(12.dp),
-              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
               modifier = Modifier
                 .weight(1f)
                 .widthIn(min = 136.dp)
@@ -396,6 +398,8 @@ private fun SellerShiftExpensesScreen(
               Spacer(Modifier.width(4.dp))
               Text(
                 text = "Ver todos (${shiftExpenses.size})",
+                fontSize = 12.sp,
+                lineHeight = 15.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
@@ -649,7 +653,7 @@ private fun UnifiedFinanceScreen(
                   onClick = { showNewPurchase = true },
                   enabled = !isBusy,
                   shape = RoundedCornerShape(12.dp),
-                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                   modifier = Modifier
                     .weight(1f)
                     .widthIn(min = 136.dp)
@@ -658,6 +662,8 @@ private fun UnifiedFinanceScreen(
                 ) {
                   Text(
                     text = "Nueva entrada",
+                    fontSize = 12.sp,
+                    lineHeight = 15.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
@@ -668,7 +674,7 @@ private fun UnifiedFinanceScreen(
                 onClick = { showPurchaseHistory = true },
                 enabled = !isBusy,
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier
                   .weight(1f)
                   .widthIn(min = 136.dp)
@@ -679,6 +685,8 @@ private fun UnifiedFinanceScreen(
                 Spacer(Modifier.width(4.dp))
                 Text(
                   text = "Historial (${state.purchases.size})",
+                  fontSize = 12.sp,
+                  lineHeight = 15.sp,
                   maxLines = 2,
                   overflow = TextOverflow.Ellipsis,
                   textAlign = TextAlign.Center,
@@ -706,7 +714,7 @@ private fun UnifiedFinanceScreen(
                   onClick = { showNewExpense = true },
                   enabled = !isBusy,
                   shape = RoundedCornerShape(12.dp),
-                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                   modifier = Modifier
                     .weight(1f)
                     .widthIn(min = 136.dp)
@@ -714,6 +722,8 @@ private fun UnifiedFinanceScreen(
                 ) {
                   Text(
                     text = "Registrar gasto",
+                    fontSize = 12.sp,
+                    lineHeight = 15.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
@@ -724,7 +734,7 @@ private fun UnifiedFinanceScreen(
               onClick = { showExpenseHistory = true },
               enabled = !isBusy,
               shape = RoundedCornerShape(12.dp),
-              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
               modifier = Modifier
                 .weight(1f)
                 .widthIn(min = 136.dp)
@@ -735,6 +745,8 @@ private fun UnifiedFinanceScreen(
               Spacer(Modifier.width(4.dp))
               Text(
                 text = "Ver todos (${state.expenses.size})",
+                fontSize = 12.sp,
+                lineHeight = 15.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,

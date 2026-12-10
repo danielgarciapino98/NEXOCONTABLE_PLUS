@@ -846,6 +846,8 @@ object ServerJsonParser {
       "image_path",
     ) ?: cleanOptionalString(obj, "imageName", "image_name")?.let { imgName ->
       if (imgName.startsWith("/") || imgName.startsWith("http", ignoreCase = true)) imgName else "/media/$imgName"
+    } ?: cleanOptionalString(obj, "image_base64", "imageBase64")?.let { b64 ->
+      if (b64.startsWith("data:", ignoreCase = true)) b64 else "data:image/jpeg;base64,$b64"
     }
     return ServerProductDto(
       id = obj.getLong("id"),

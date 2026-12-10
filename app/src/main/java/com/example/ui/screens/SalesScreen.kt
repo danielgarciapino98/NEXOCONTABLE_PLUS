@@ -67,8 +67,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.core.Formatters
 import com.example.core.PartialCutDraft
 import com.example.core.TicketPrinter
@@ -138,6 +140,7 @@ fun SalesScreen(
   onPrintPartialCut: (PartialCutDraft) -> Unit = {},
   onVerifyAdminPassword: suspend (String) -> Boolean = { false },
   onSelectActiveStore: (Long) -> Unit = {},
+  onOpenServerShift: (Long, Long, String, () -> Unit) -> Unit = { _, _, _, _ -> },
 ) {
   val nexo = LocalNexoColors.current
   val isSeller = state.isSeller
@@ -166,20 +169,13 @@ fun SalesScreen(
   }
   val storeStockMap = state.activeStoreStockByProductId
 
-  val graceEndsAt = state.currentStoreShift?.takeIf { it.status == "CLOSING_GRACE" }?.graceEndsAt
-    ?: state.currentCycle?.takeIf { it.status == "CLOSING" }?.graceEndsAt
-  var graceRemainingSec by remember(graceEndsAt) { mutableLongStateOf(0L) }
-  LaunchedEffect(graceEndsAt) {
-    if (graceEndsAt == null) {
-      graceRemainingSec = 0L
-      return@LaunchedEffect
-    }
-    while (true) {
-      val rem = ((graceEndsAt - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
-      graceRemainingSec = rem
-      if (rem <= 0L) break
-      delay(1000L)
-    }
+  val isStoreShiftOpen = !state.isServerMode ||
+    activeShift != null ||
+    state.currentStoreShift?.status?.uppercase() in setOf("OPEN", "CLOSING_GRACE")
+  val effectiveShiftId = if (state.isServerMode) {
+    state.currentStoreShift?.id ?: activeShift?.id
+  } else {
+    activeShift?.id
   }
 
   var selectedTab by remember { mutableIntStateOf(0) }
@@ -236,9 +232,13 @@ fun SalesScreen(
     cart.sumOf { (it.product.costPriceCents.toDouble() * it.quantity).roundToLong() }
   }
 
-  val visibleSales = remember(state.sales, isSeller, activeShift?.id) {
+  val visibleSales = remember(state.sales, isSeller, effectiveShiftId) {
     if (!isSeller) state.sales
-    else activeShift?.let { sh -> state.sales.filter { it.sale.shiftId == sh.id } }.orEmpty()
+    else state.sales.filter { item ->
+      (effectiveShiftId != null && item.sale.shiftId == effectiveShiftId) ||
+        item.sale.id < 0L ||
+        item.sale.shiftId == null
+    }
   }
 
   Column(modifier = Modifier.fillMaxSize()) {
@@ -360,45 +360,46 @@ fun SalesScreen(
             }
           }
 
-          if (state.isServerMode && state.currentStoreShift?.status == "CLOSING_GRACE") {
+          if (state.isServerMode && !isStoreShiftOpen) {
             item {
-              val mins = graceRemainingSec / 60L
-              val secs = graceRemainingSec % 60L
-              val timerText = if (graceEndsAt != null) {
-                String.format(java.util.Locale.US, " (%02d:%02d)", mins, secs)
-              } else {
-                ""
-              }
-              Card(
-                shape = MaterialTheme.shapes.small,
-                colors = CardDefaults.cardColors(containerColor = nexo.warningContainer),
-                border = BorderStroke(1.dp, nexo.warning.copy(alpha = 0.55f)),
-                modifier = Modifier.fillMaxWidth().testTag("sales_closing_grace_banner"),
-              ) {
-                Text(
-                  text = "Cierre global en curso$timerText: finaliza tus ventas pendientes antes del cierre automático.",
-                  style = MaterialTheme.typography.bodySmall,
-                  fontWeight = FontWeight.Medium,
-                  modifier = Modifier.padding(12.dp),
-                )
-              }
-            }
-          }
-
-          if (state.isServerMode && activeShift == null) {
-            item {
+              val targetStore = state.activeStore ?: visibleStores.firstOrNull()
               Card(
                 shape = MaterialTheme.shapes.small,
                 colors = CardDefaults.cardColors(containerColor = nexo.warningContainer),
                 border = BorderStroke(1.dp, nexo.warning.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxWidth().testTag("sales_no_shift_warning"),
               ) {
-                Text(
-                  text = "Abre el turno de ${state.activeStore?.name ?: "la tienda"} en Inicio antes de cobrar ventas.",
-                  style = MaterialTheme.typography.bodySmall,
-                  fontWeight = FontWeight.Medium,
+                Column(
                   modifier = Modifier.padding(12.dp),
-                )
+                  verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Text(
+                    text = if (state.isOwner) {
+                      "El turno de ${targetStore?.name ?: "la tienda"} está cerrado. Ábrelo ahora para vender."
+                    } else {
+                      "Esperando que el dueño abra el turno de ${targetStore?.name ?: "la tienda"} para cobrar ventas."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                  )
+                  if (state.isOwner && targetStore != null) {
+                    Button(
+                      onClick = { onOpenServerShift(targetStore.id, 0L, "") {} },
+                      enabled = !isBusy,
+                      shape = RoundedCornerShape(10.dp),
+                      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                      modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("sales_open_shift_inline_button"),
+                    ) {
+                      Text(
+                        text = "Abrir turno en ${targetStore.name}",
+                        fontSize = 12.sp,
+                        lineHeight = 15.sp,
+                        maxLines = 2,
+                        textAlign = TextAlign.Center,
+                      )
+                    }
+                  }
+                }
               }
             }
           }
@@ -411,7 +412,7 @@ fun SalesScreen(
                 verticalAlignment = Alignment.CenterVertically,
               ) {
                 Text(
-                  text = "Turno #${activeShift.id} abierto",
+                  text = "Turno #${effectiveShiftId ?: activeShift.id} abierto",
                   style = MaterialTheme.typography.labelMedium,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -423,7 +424,7 @@ fun SalesScreen(
                 ) {
                   Icon(Icons.Outlined.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
                   Spacer(Modifier.width(6.dp))
-                  Text("Corte rápido (%)", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                  Text("Corte rápido (%)", fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                 }
               }
             }
@@ -493,6 +494,7 @@ fun SalesScreen(
                     size = 46.dp,
                     serverBaseUrl = state.serverBaseUrl,
                     authToken = state.authToken,
+                    cacheKeyHint = product.updatedAt,
                   )
                   Spacer(Modifier.width(10.dp))
                   Column(
@@ -527,12 +529,12 @@ fun SalesScreen(
                     onClick = { onAddToCart(product) },
                     enabled = canWrite && hasStock,
                     shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier.heightIn(min = 48.dp).testTag("add_to_cart_${product.code}"),
                   ) {
-                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Agregar", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Agregar", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                   }
                 }
               }
@@ -585,13 +587,14 @@ fun SalesScreen(
               }
               Button(
                 onClick = { showCheckoutDialog = true },
-                enabled = canWrite && !isBusy && (!state.isServerMode || activeShift != null),
+                enabled = canWrite && !isBusy && isStoreShiftOpen,
                 shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 modifier = Modifier.heightIn(min = 48.dp).testTag("pos_checkout_button"),
               ) {
-                Icon(Icons.Outlined.PointOfSale, contentDescription = null)
+                Icon(Icons.Outlined.PointOfSale, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Cobrar", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Cobrar", fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
               }
             }
           }
@@ -895,12 +898,12 @@ fun SalesScreen(
               showCartSheet = false
               showCheckoutDialog = true
             },
-            enabled = canWrite && !isBusy && (!state.isServerMode || activeShift != null),
-            modifier = Modifier.height(48.dp),
+            enabled = canWrite && !isBusy && isStoreShiftOpen,
+            modifier = Modifier.heightIn(min = 48.dp),
           ) {
-            Icon(Icons.Outlined.PointOfSale, contentDescription = null)
+            Icon(Icons.Outlined.PointOfSale, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Cobrar")
+            Text("Cobrar", fontSize = 13.sp)
           }
         }
         Spacer(Modifier.height(12.dp))
@@ -934,7 +937,7 @@ fun SalesScreen(
     SaleReturnDialog(
       saleWithItems = target,
       currencySymbol = sym,
-      isShiftOpen = activeShift != null,
+      isShiftOpen = isStoreShiftOpen,
       shiftCashAvailableCents = shiftCashAvailableCents,
       shiftTransferAvailableCents = shiftTransferAvailableCents,
       isBusy = isBusy,

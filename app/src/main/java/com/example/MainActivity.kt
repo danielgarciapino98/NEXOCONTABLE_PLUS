@@ -315,6 +315,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
           val cm = appContext.getSystemService(ConnectivityManager::class.java)
           val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+              viewModel.onNetworkAvailable()
               viewModel.checkAppUpdateIfNeeded(appContext)
             }
           }
@@ -601,6 +602,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onPrintPartialCut = viewModel::printPartialCutTicket,
                     onVerifyAdminPassword = viewModel::verifyAdminPassword,
                     onSelectActiveStore = viewModel::selectActiveStore,
+                    onOpenServerShift = viewModel::openServerShift,
                   )
                 }
 

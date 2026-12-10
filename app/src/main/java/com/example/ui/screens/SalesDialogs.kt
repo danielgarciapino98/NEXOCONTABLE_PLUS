@@ -67,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.core.Formatters
 import com.example.core.PartialCutDraft
@@ -117,7 +118,6 @@ fun CheckoutSaleDialog(
     listOf(
       PaymentMethod.CASH,
       PaymentMethod.TRANSFERMOVIL,
-      PaymentMethod.TRANSFER,
     )
   }
   var selectedMethod by remember { mutableStateOf(PaymentMethod.CASH) }
@@ -132,10 +132,10 @@ fun CheckoutSaleDialog(
   var discountAuthError by remember { mutableStateOf<String?>(null) }
 
   val eligibleAccounts = remember(paymentAccounts, selectedMethod) {
-    when (selectedMethod) {
-      PaymentMethod.TRANSFERMOVIL -> paymentAccounts.filter { it.supportsTransfermovil }
-      PaymentMethod.TRANSFER -> paymentAccounts.filter { it.supportsTransfer }
-      else -> emptyList()
+    if (selectedMethod == PaymentMethod.TRANSFERMOVIL) {
+      paymentAccounts.filter { it.supportsTransfermovil }.ifEmpty { paymentAccounts }
+    } else {
+      emptyList()
     }
   }
   var selectedAccount by remember(selectedMethod, eligibleAccounts) {
@@ -196,7 +196,13 @@ fun CheckoutSaleDialog(
           ) {
             Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text("Aplicar descuento (requiere PIN de administrador)")
+            Text(
+              text = "Aplicar descuento (requiere PIN)",
+              fontSize = 12.sp,
+              lineHeight = 15.sp,
+              maxLines = 2,
+              textAlign = TextAlign.Center,
+            )
           }
         }
         Text(
@@ -252,7 +258,7 @@ fun CheckoutSaleDialog(
           )
         }
 
-        if (selectedMethod == PaymentMethod.TRANSFER || selectedMethod == PaymentMethod.TRANSFERMOVIL) {
+        if (selectedMethod == PaymentMethod.TRANSFERMOVIL) {
           if (eligibleAccounts.isEmpty()) {
             Surface(
               shape = MaterialTheme.shapes.small,
@@ -260,7 +266,7 @@ fun CheckoutSaleDialog(
               modifier = Modifier.fillMaxWidth(),
             ) {
               Text(
-                text = "No hay cuentas configuradas para ${selectedMethod.label}. Puedes registrar una cuenta y su QR original en Finanzas > Cuentas bancarias y QR.",
+                text = "No hay tarjetas configuradas para Transfermóvil. El dueño debe registrar una en Gestión > Tarjetas.",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(10.dp),
               )
@@ -798,7 +804,7 @@ fun SaleReturnDialog(
   }
   val defaultMethod = remember(s.paymentMethod) {
     if (s.paymentMethod == PaymentMethod.TRANSFER.label || s.paymentMethod == PaymentMethod.TRANSFERMOVIL.label) {
-      PaymentMethod.TRANSFER
+      PaymentMethod.TRANSFERMOVIL
     } else {
       PaymentMethod.CASH
     }
@@ -947,11 +953,11 @@ fun SaleReturnDialog(
           modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          listOf(PaymentMethod.CASH, PaymentMethod.TRANSFER).forEach { method ->
+          listOf(PaymentMethod.CASH, PaymentMethod.TRANSFERMOVIL).forEach { method ->
             FilterChip(
               selected = refundMethod == method,
               onClick = { refundMethod = method; errorText = null },
-              label = { Text(method.label) },
+              label = { Text(method.label, fontSize = 12.sp, maxLines = 1) },
               modifier = Modifier.testTag("sale_return_method_${method.name.lowercase()}"),
             )
           }

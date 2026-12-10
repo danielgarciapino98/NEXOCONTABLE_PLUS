@@ -1900,8 +1900,9 @@ private fun ServerShiftClosingScreen(
                   onClick = { showExpenseDialog = true },
                   enabled = !isBusy,
                   shape = RoundedCornerShape(12.dp),
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                   modifier = Modifier.weight(1f).widthIn(min = 130.dp).heightIn(min = 48.dp).testTag("server_shift_expense_btn"),
-                ) { Text("Registrar gasto", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                ) { Text("Registrar gasto", fontSize = 12.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center) }
                 OutlinedButton(
                   onClick = {
                     shrinkagePreselectId = null
@@ -1909,8 +1910,9 @@ private fun ServerShiftClosingScreen(
                   },
                   enabled = !isBusy && audit.inventory.isNotEmpty(),
                   shape = RoundedCornerShape(12.dp),
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                   modifier = Modifier.weight(1f).widthIn(min = 130.dp).heightIn(min = 48.dp).testTag("server_shift_shrinkage_btn"),
-                ) { Text("Merma / baja", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                ) { Text("Merma / baja", fontSize = 12.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center) }
               }
             }
           }
@@ -2288,7 +2290,7 @@ private fun ServerShiftClosingScreen(
             EmptyStateCard(
               icon = Icons.Outlined.AssignmentTurnedIn,
               title = "Sin turnos pendientes de conteo",
-              description = "Cuando el dueño abra el turno global y las tiendas cierren su jornada aparecerán aquí para auditar.",
+              description = "Cuando las tiendas abran y cierren su turno aparecerán aquí para auditar.",
             )
           }
         } else {
@@ -2336,9 +2338,10 @@ private fun ServerShiftClosingScreen(
                   Button(
                     onClick = { onLoadShiftAuditPreview(sh.id) { loaded -> selectedAudit = loaded } },
                     enabled = !isBusy,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("audit_open_store_${sh.id}"),
                   ) {
-                    Text("Contar efectivo e inventario")
+                    Text("Contar efectivo e inventario", fontSize = 12.sp, maxLines = 2, textAlign = TextAlign.Center)
                   }
                   OutlinedButton(
                     onClick = {
@@ -2346,9 +2349,10 @@ private fun ServerShiftClosingScreen(
                       pendingReopenShift = sh
                     },
                     enabled = !isBusy,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("audit_reopen_shift_${sh.id}"),
                   ) {
-                    Text("Reabrir turno")
+                    Text("Reabrir turno", fontSize = 12.sp, maxLines = 1)
                   }
                 } else if (sh.status == "COUNTED") {
                   OutlinedButton(
@@ -2358,11 +2362,12 @@ private fun ServerShiftClosingScreen(
                       }
                     },
                     enabled = !isBusy,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("audit_print_counted_${sh.id}"),
                   ) {
                     Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Imprimir ticket de cierre")
+                    Text("Imprimir ticket de cierre", fontSize = 12.sp, maxLines = 2, textAlign = TextAlign.Center)
                   }
                   OutlinedButton(
                     onClick = {
@@ -2370,9 +2375,10 @@ private fun ServerShiftClosingScreen(
                       pendingReopenShift = sh
                     },
                     enabled = !isBusy,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("audit_reopen_shift_${sh.id}"),
                   ) {
-                    Text("Reabrir turno")
+                    Text("Reabrir turno", fontSize = 12.sp, maxLines = 1)
                   }
                 } else if (sh.status == "OPEN" || sh.status == "CLOSING_GRACE") {
                   Text(
