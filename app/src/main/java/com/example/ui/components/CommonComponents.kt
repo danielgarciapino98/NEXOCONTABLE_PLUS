@@ -668,19 +668,9 @@ fun UserAvatar(
   displayName: String,
   size: Dp = 40.dp,
   modifier: Modifier = Modifier,
+  authToken: String = "",
 ) {
-  val context = LocalContext.current
   val pxSize = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(80) }
-  val resolvedUrl = remember(avatarUrl, serverBaseUrl) {
-    val clean = avatarUrl?.trim().orEmpty()
-    when {
-      clean.isEmpty() || clean == "null" -> null
-      clean.startsWith("http://", ignoreCase = true) ||
-        clean.startsWith("https://", ignoreCase = true) -> clean
-      serverBaseUrl.isBlank() -> null
-      else -> "${serverBaseUrl.trimEnd('/')}/${clean.trimStart('/')}"
-    }
-  }
   val initials = remember(displayName) {
     displayName.trim()
       .split(Regex("\\s+"))
@@ -689,15 +679,12 @@ fun UserAvatar(
       .joinToString("") { it.first().uppercaseChar().toString() }
       .ifEmpty { "U" }
   }
-  val request = remember(resolvedUrl, pxSize, context) {
-    resolvedUrl?.let {
-      ImageRequest.Builder(context)
-        .data(it)
-        .size(pxSize)
-        .crossfade(false)
-        .build()
-    }
-  }
+  val request = rememberNexoImageRequest(
+    pathOrUrl = avatarUrl,
+    serverBaseUrl = serverBaseUrl,
+    authToken = authToken,
+    sizePx = pxSize,
+  )
   Box(
     modifier = modifier
       .size(size)

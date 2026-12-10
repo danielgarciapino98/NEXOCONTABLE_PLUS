@@ -147,7 +147,7 @@ private fun CashAuditTab(
   val sym = config.currencySymbol
   val curCode = config.currencyCode
   val df = config.dateFormatPattern
-  val canWrite = true
+  val canWrite = !state.isServerMode || state.isAdmin || state.isOwner
 
   val snapshot = remember(
     state.sales,

@@ -172,6 +172,9 @@ fun InventoryScreen(
   lastCompletedTransfer: ServerAssignmentDto? = null,
   onDismissTransferReceipt: () -> Unit = {},
   onPrintTransferTicket: (ServerAssignmentDto) -> Unit = {},
+  onSaveTransferPdf: (Context, Uri, ServerAssignmentDto) -> Unit = { _, _, _ -> },
+  onShareTransferPdf: (ServerAssignmentDto) -> Unit = {},
+  onPrintTransferPdf: (Context, ServerAssignmentDto) -> Unit = { _, _ -> },
   onMessage: (String) -> Unit = {},
 ) {
   val nexo = LocalNexoColors.current
@@ -1076,8 +1079,7 @@ fun InventoryScreen(
     )
   }
 
-  if (scannedProduct != null && !hideScannedDialog) {
-    val product = scannedProduct!!
+  scannedProduct?.takeIf { !hideScannedDialog }?.let { product ->
     AlertDialog(
       onDismissRequest = onClearScannedProduct,
       title = { Text("Producto leído") },
@@ -1356,6 +1358,9 @@ fun InventoryScreen(
         onDismissTransferReceipt()
       },
       onPrintTicket = onPrintTransferTicket,
+      onSavePdf = onSaveTransferPdf,
+      onSharePdf = onShareTransferPdf,
+      onPrintPdf = onPrintTransferPdf,
       onMessage = onMessage,
     )
   }

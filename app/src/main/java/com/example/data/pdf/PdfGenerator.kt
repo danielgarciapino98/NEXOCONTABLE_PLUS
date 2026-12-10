@@ -32,7 +32,10 @@ import com.example.data.local.PurchaseWithItems
 import com.example.data.local.SaleWithItems
 import com.example.data.local.UserAccountEntity
 import com.example.data.local.WorkShiftEntity
+import com.example.core.ServerUiLabels
+import com.example.data.remote.ServerAssignmentDto
 import com.example.data.remote.ServerExpenseDto
+import com.example.data.remote.ServerGlobalCycleSummaryDto
 import com.example.data.remote.ServerSaleDto
 import com.example.data.remote.ServerStoreDto
 import com.example.data.remote.ServerStoreInventoryItemDto
@@ -1330,7 +1333,8 @@ class PdfGenerator(private val context: Context) {
               val agg = byWorker.getOrPut(key) { WorkerAgg(key) }
               val cashDiff = (sh.countedCashCents ?: sh.expectedCashCents) - sh.expectedCashCents
               val transDiff = (sh.countedTransferCents ?: sh.expectedTransferCents) - sh.expectedTransferCents
-              agg.shiftDiscrepancyCents += (cashDiff + transDiff)
+              val netDiff = sh.netBalanceCents ?: (cashDiff + transDiff + sh.inventoryDifferenceCents)
+              agg.shiftDiscrepancyCents += netDiff
               agg.countedShiftsCount += 1
             }
         } else if (storeIdFilter == null) {
@@ -1988,5 +1992,132 @@ class PdfGenerator(private val context: Context) {
       footnote = "Solo productos activos con stock > 0 ordenados alfabéticamente • Criterio: $valuationLabel",
     )
     generateReportPdf(payload)
+  }
+
+  /** Exporta un comprobante PDF profesional de transferencia entre almacén/tiendas. */
+  suspend fun generateTransferReceiptPdf(
+    assignment: ServerAssignmentDto,
+    stores: List<ServerStoreDto>,
+    products: List<ProductEntity>,
+    config: BusinessConfigEntity,
+  ): File = withContext(Dispatchers.IO) {
+    val dir = File(context.cacheDir, "transfers").apply { mkdirs() }
+    val folio = if (assignment.id > 0L) "TRF-${assignment.id}" else "TRF-${System.currentTimeMillis() % 100000}"
+    val outFile = File(dir, "Transferencia_$folio.pdf")
+
+    val storeById = stores.associateBy { it.id }
+    val prodById = products.associateBy { it.id }
+    val originName = assignment.fromStoreId?.let { storeById[it]?.name ?: "Tienda #$it" } ?: "Almacén General"
+    val destName = when {
+      assignment.toStoreId != null -> storeById[assignment.toStoreId]?.name ?: "Tienda #${assignment.toStoreId}"
+      !assignment.sellerUsername.isNullOrBlank() -> "Vendedor: ${assignment.sellerUsername}"
+      else -> "Tienda destino"
+    }
+    val dateText = Formatters.formatDateTime(
+      assignment.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+      config.dateFormatPattern,
+    )
+    val totalUnits = assignment.items.sumOf { it.quantity }
+    val sym = config.currencySymbol
+    val totalSaleValueCents = assignment.items.sumOf { item ->
+      val p = prodById[item.productId]
+      ((p?.salePriceCents ?: 0L).toDouble() * item.quantity).toLong()
+    }
+
+    val payload = ReportPayload(
+      type = ReportType.MOVEMENTS,
+      config = config,
+      fromMs = assignment.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+      toMs = assignment.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+      storeLabel = "$originName -> $destName",
+      kpis = listOf(
+        ReportKpi("Folio", folio, navyColor),
+        ReportKpi("Productos", "${assignment.items.size}", blueColor),
+        ReportKpi("Unidades", Formatters.formatQuantity(totalUnits), greenColor),
+        ReportKpi("Valor a P. Venta", Formatters.formatMoney(totalSaleValueCents, sym), navyColor),
+      ),
+      chartTitle = null,
+      chartBars = emptyList(),
+      columns = listOf("Código", "Producto", "Cantidad", "P. Venta Unit.", "Subtotal Venta"),
+      columnWeights = listOf(1.0f, 2.2f, 0.9f, 1.0f, 1.1f),
+      rows = assignment.items.map { item ->
+        val p = prodById[item.productId]
+        val unitSale = p?.salePriceCents ?: 0L
+        val subSale = (unitSale.toDouble() * item.quantity).toLong()
+        listOf(
+          p?.code ?: "#${item.productId}",
+          p?.name ?: "Producto #${item.productId}",
+          Formatters.formatQuantity(item.quantity),
+          Formatters.formatMoney(unitSale, sym),
+          Formatters.formatMoney(subSale, sym),
+        )
+      },
+      footnote = buildString {
+        append("Fecha: $dateText • Origen: $originName • Destino: $destName")
+        assignment.assignedByName?.takeIf { it.isNotBlank() }?.let { append(" • Autorizó: $it") }
+        if (assignment.notes.isNotBlank()) append(" • Notas: ${assignment.notes}")
+      },
+    )
+    val generated = generateReportPdf(payload)
+    generated.copyTo(outFile, overwrite = true)
+    outFile
+  }
+
+  /** Exporta un balance consolidado PDF del ciclo global multi-tienda. */
+  suspend fun generateGlobalCycleSummaryPdf(
+    summary: ServerGlobalCycleSummaryDto,
+    config: BusinessConfigEntity,
+  ): File = withContext(Dispatchers.IO) {
+    val dir = File(context.cacheDir, "cycles").apply { mkdirs() }
+    val outFile = File(dir, "Cuadre_Global_${summary.cycleId}.pdf")
+    val sym = config.currencySymbol
+    val fromMs = summary.openedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+    val toMs = summary.closedAt ?: System.currentTimeMillis()
+
+    val rows = mutableListOf(
+      listOf("TOTAL CONSOLIDADO", ServerUiLabels.shiftStatusSpanish(summary.status), Formatters.formatMoney(summary.totalSalesCents, sym), Formatters.formatMoney(summary.totalCashDifferenceCents, sym, includeSign = true), Formatters.formatMoney(summary.totalNetProfitCents, sym)),
+    )
+    summary.stores.forEach { st ->
+      rows += listOf(
+        st.storeName,
+        ServerUiLabels.shiftStatusSpanish(st.status),
+        Formatters.formatMoney(st.salesTotalCents, sym),
+        Formatters.formatMoney(st.cashDifferenceCents + st.inventoryDifferenceCents, sym, includeSign = true),
+        Formatters.formatMoney(st.netProfitCents, sym),
+      )
+    }
+
+    val payload = ReportPayload(
+      type = ReportType.FINANCIAL_SUMMARY,
+      config = config,
+      fromMs = fromMs,
+      toMs = toMs,
+      storeLabel = "Cuadre Global #${summary.cycleId}",
+      kpis = listOf(
+        ReportKpi("Ventas Totales", Formatters.formatMoney(summary.totalSalesCents, sym), blueColor),
+        ReportKpi("Efectivo Contado", Formatters.formatMoney(summary.totalCashCountedCents, sym), navyColor),
+        ReportKpi(
+          "Dif. Efectivo",
+          Formatters.formatMoney(summary.totalCashDifferenceCents, sym, includeSign = true),
+          if (summary.totalCashDifferenceCents < 0L) redColor else greenColor,
+        ),
+        ReportKpi(
+          "Utilidad Neta",
+          Formatters.formatMoney(summary.totalNetProfitCents, sym),
+          if (summary.totalNetProfitCents < 0L) redColor else greenColor,
+        ),
+      ),
+      chartTitle = "Ventas por Tienda (Cuadre #${summary.cycleId})",
+      chartBars = summary.stores.take(6).map { st ->
+        ReportChartBar(st.storeName.take(12), st.salesTotalCents.coerceAtLeast(0L), blueColor)
+      },
+      columns = listOf("Ámbito / Tienda", "Estado", "Ventas", "Dif. Ef./Inv.", "Utilidad Neta"),
+      columnWeights = listOf(1.6f, 1.0f, 1.1f, 1.1f, 1.1f),
+      rows = rows,
+      footnote = "Gastos tiendas: ${Formatters.formatMoney(summary.totalStoreExpensesCents, sym)} • Gastos grales.: ${Formatters.formatMoney(summary.totalGeneralExpensesCents, sym)} • Devoluciones: ${Formatters.formatMoney(summary.totalReturnsCents, sym)} • Mermas: ${Formatters.formatMoney(summary.totalShrinkageCents, sym)}",
+    )
+    val generated = generateReportPdf(payload)
+    generated.copyTo(outFile, overwrite = true)
+    outFile
   }
 }

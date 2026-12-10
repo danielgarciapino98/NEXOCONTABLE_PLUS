@@ -20,6 +20,8 @@ object NexoNotificationHelper {
   const val NOTIF_ID_LOW_STOCK = 2003
   const val NOTIF_ID_APP_UPDATE = 2004
   const val NOTIF_ID_SHIFT_DISCREPANCY = 2005
+  const val NOTIF_ID_CYCLE_CLOSING = 2006
+  const val NOTIF_ID_PENDING_COUNTS = 2007
 
   fun hasPermission(context: Context): Boolean {
     return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -94,6 +96,8 @@ object NexoNotificationHelper {
       NotificationManagerCompat.from(context).cancel(NOTIF_ID_OUT_OF_STOCK)
       NotificationManagerCompat.from(context).cancel(NOTIF_ID_LOW_STOCK)
       NotificationManagerCompat.from(context).cancel(NOTIF_ID_SHIFT_DISCREPANCY)
+      NotificationManagerCompat.from(context).cancel(NOTIF_ID_CYCLE_CLOSING)
+      NotificationManagerCompat.from(context).cancel(NOTIF_ID_PENDING_COUNTS)
     }
   }
 }

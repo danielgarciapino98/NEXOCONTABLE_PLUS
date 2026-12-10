@@ -1004,6 +1004,54 @@ class TicketPrinter(
       lines += separator(cols)
       return lines.joinToString("\n")
     }
+
+    fun globalCycleSummaryPreview(
+      summary: com.example.data.remote.ServerGlobalCycleSummaryDto,
+      config: BusinessConfigEntity,
+      paperWidthMm: Int = 58,
+    ): String {
+      val cols = columnsForWidth(paperWidthMm)
+      val sym = config.currencySymbol
+      val df = config.dateFormatPattern
+      val lines = mutableListOf<String>()
+      lines += wrapLine(config.businessName, cols)
+      lines += "CUADRE GLOBAL #${summary.cycleId}"
+      lines += wrapLine("Estado: ${ServerUiLabels.shiftStatusSpanish(summary.status)}", cols)
+      if (summary.openedAt > 0L) lines += wrapLine("Inicio: ${Formatters.formatDateTime(summary.openedAt, df)}", cols)
+      summary.closedAt?.let { lines += wrapLine("Cierre: ${Formatters.formatDateTime(it, df)}", cols) }
+      lines += separator(cols)
+      lines += formatRow("Ventas totales:", Formatters.formatMoney(summary.totalSalesCents, sym), cols)
+      lines += formatRow("Efectivo esp.:", Formatters.formatMoney(summary.totalCashExpectedCents, sym), cols)
+      lines += formatRow("Efectivo cont.:", Formatters.formatMoney(summary.totalCashCountedCents, sym), cols)
+      lines += formatRow("Dif. efectivo:", Formatters.formatMoney(summary.totalCashDifferenceCents, sym, includeSign = true), cols)
+      lines += formatRow("Transf. esp.:", Formatters.formatMoney(summary.totalTransferExpectedCents, sym), cols)
+      lines += formatRow("Transf. verif.:", Formatters.formatMoney(summary.totalTransferCountedCents, sym), cols)
+      lines += formatRow("Gastos tiendas:", Formatters.formatMoney(summary.totalStoreExpensesCents, sym), cols)
+      lines += formatRow("Gastos grales.:", Formatters.formatMoney(summary.totalGeneralExpensesCents, sym), cols)
+      if (summary.totalReturnsCents > 0L) {
+        lines += formatRow("Devoluciones:", Formatters.formatMoney(summary.totalReturnsCents, sym), cols)
+      }
+      if (summary.totalShrinkageCents > 0L) {
+        lines += formatRow("Mermas:", Formatters.formatMoney(summary.totalShrinkageCents, sym), cols)
+      }
+      lines += separator(cols)
+      lines += formatRow("UTILIDAD NETA:", Formatters.formatMoney(summary.totalNetProfitCents, sym), cols)
+      if (summary.stores.isNotEmpty()) {
+        lines += separator(cols)
+        lines += "DESGLOSE POR TIENDA:"
+        summary.stores.forEach { st ->
+          lines += wrapLine("${st.storeName} (${ServerUiLabels.shiftStatusSpanish(st.status)})", cols)
+          lines += formatRow("  Ventas:", Formatters.formatMoney(st.salesTotalCents, sym), cols)
+          lines += formatRow("  Neto:", Formatters.formatMoney(st.netProfitCents, sym), cols)
+          if (st.cashDifferenceCents != 0L || st.inventoryDifferenceCents != 0L) {
+            lines += formatRow("  Dif. ef.:", Formatters.formatMoney(st.cashDifferenceCents, sym, includeSign = true), cols)
+            lines += formatRow("  Dif. inv.:", Formatters.formatMoney(st.inventoryDifferenceCents, sym, includeSign = true), cols)
+          }
+        }
+      }
+      lines += separator(cols)
+      return lines.joinToString("\n")
+    }
   }
 
   suspend fun printText(lines: List<String>): Result<Unit> = withContext(Dispatchers.IO) {
@@ -1091,6 +1139,16 @@ class TicketPrinter(
     }
   }
 
+  suspend fun printGlobalCycleSummary(
+    summary: com.example.data.remote.ServerGlobalCycleSummaryDto,
+    config: BusinessConfigEntity,
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val lines = globalCycleSummaryPreview(summary, config, paperWidthMm).lines() + " "
+      send(lines)
+    }
+  }
+
   private fun initPrinter(out: OutputStream, codePageEncoding: PrinterTextEncoding) {
     out.write(byteArrayOf(0x1B, 0x40)) // ESC @ init
     out.write(byteArrayOf(0x1C, 0x2E)) // FS . cancela modo chino multibyte (causante de comer tildes/ñ)
@@ -1116,16 +1174,28 @@ class TicketPrinter(
     if (!adapter.isEnabled) {
       throw IllegalStateException("El Bluetooth está apagado. Enciéndelo e inténtalo de nuevo.")
     }
+    if (!BluetoothAdapter.checkBluetoothAddress(address)) {
+      throw IllegalStateException("Dirección MAC de impresora inválida ($address). Vuelve a seleccionarla en Ajustes.")
+    }
     val device: BluetoothDevice = adapter.getRemoteDevice(address)
     try {
-      adapter.cancelDiscovery()
+      if (adapter.isDiscovering) {
+        adapter.cancelDiscovery()
+        Thread.sleep(180L)
+      } else {
+        adapter.cancelDiscovery()
+      }
     } catch (se: SecurityException) {
       throw IllegalStateException("Falta el permiso de Dispositivos cercanos (Bluetooth) para imprimir.", se)
     }
 
     val creators: List<() -> BluetoothSocket> = listOf(
-      { device.createRfcommSocketToServiceRecord(SPP_UUID) },
       { device.createInsecureRfcommSocketToServiceRecord(SPP_UUID) },
+      { device.createRfcommSocketToServiceRecord(SPP_UUID) },
+      {
+        val method = device.javaClass.getMethod("createInsecureRfcommSocket", Int::class.javaPrimitiveType)
+        method.invoke(device, 1) as BluetoothSocket
+      },
       {
         val method = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
         method.invoke(device, 1) as BluetoothSocket
@@ -1133,7 +1203,7 @@ class TicketPrinter(
     )
 
     var lastFailure: Throwable? = null
-    for (createSocket in creators) {
+    for ((idx, createSocket) in creators.withIndex()) {
       var candidate: BluetoothSocket? = null
       try {
         candidate = createSocket()
@@ -1145,10 +1215,14 @@ class TicketPrinter(
       } catch (t: Throwable) {
         lastFailure = t
         runCatching { candidate?.close() }
+        if (idx < creators.lastIndex) {
+          runCatching { Thread.sleep(140L) }
+        }
       }
     }
+    val reason = lastFailure?.message?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
     throw IllegalStateException(
-      "No se pudo conectar con la impresora Bluetooth. Verifica que esté encendida, con papel y emparejada en Ajustes > Bluetooth.",
+      "No se pudo conectar con la impresora Bluetooth $address$reason. Verifica que esté encendida, con papel y emparejada en Ajustes > Bluetooth.",
       lastFailure,
     )
   }

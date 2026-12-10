@@ -967,8 +967,7 @@ fun SalesScreen(
     )
   }
 
-  if (showTicketPreview && lastCompletedSale != null) {
-    val sale = lastCompletedSale!!
+  lastCompletedSale?.takeIf { showTicketPreview }?.let { sale ->
     val config = state.config
     val attendedByLabel = remember(sale.sale.performedBy, state.users) {
       val uname = sale.sale.performedBy.trim()

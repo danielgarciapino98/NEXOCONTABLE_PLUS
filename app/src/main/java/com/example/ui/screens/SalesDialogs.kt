@@ -113,23 +113,12 @@ fun CheckoutSaleDialog(
 ) {
   val nexo = LocalNexoColors.current
   val scope = rememberCoroutineScope()
-  val hasTransfermovilAccounts = remember(paymentAccounts) {
-    paymentAccounts.any { it.supportsTransfermovil }
-  }
-  val methods = remember(hasTransfermovilAccounts) {
-    if (hasTransfermovilAccounts) {
-      listOf(
-        PaymentMethod.CASH,
-        PaymentMethod.TRANSFERMOVIL,
-        PaymentMethod.CARD,
-      )
-    } else {
-      listOf(
-        PaymentMethod.CASH,
-        PaymentMethod.TRANSFER,
-        PaymentMethod.CARD,
-      )
-    }
+  val methods = remember {
+    listOf(
+      PaymentMethod.CASH,
+      PaymentMethod.TRANSFERMOVIL,
+      PaymentMethod.TRANSFER,
+    )
   }
   var selectedMethod by remember { mutableStateOf(PaymentMethod.CASH) }
   var discountInput by remember { mutableStateOf("0.00") }
@@ -1306,14 +1295,16 @@ fun ShiftPartialCutDialog(
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("partial_cut_transfer_input"),
         )
-        OutlinedTextField(
-          value = cardInput,
-          onValueChange = { cardInput = it },
-          label = { Text("Tarjeta") },
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth().testTag("partial_cut_card_input"),
-        )
+        if (initialDraft.cardSalesCents > 0L || cardCents > 0L) {
+          OutlinedTextField(
+            value = cardInput,
+            onValueChange = { cardInput = it },
+            label = { Text("Tarjeta") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("partial_cut_card_input"),
+          )
+        }
         OutlinedTextField(
           value = notesInput,
           onValueChange = { notesInput = it },

@@ -225,6 +225,8 @@ data class ServerStoreShiftDto(
   val salesCount: Int = 0,
   val salesTotalCents: Long = 0L,
   val expensesTotalCents: Long = 0L,
+  val inventoryDifferenceCents: Long = 0L,
+  val netBalanceCents: Long? = null,
   val notes: String = "",
 )
 
@@ -358,6 +360,20 @@ data class ServerSaleCreateResponse(
   val sellerUserId: Long? = null,
 )
 
+data class ServerSaleItemDto(
+  val id: Long = 0L,
+  val saleId: Long = 0L,
+  val productId: Long,
+  val productCodeSnapshot: String = "",
+  val productNameSnapshot: String = "",
+  val quantity: Double = 0.0,
+  val unitPriceCents: Long = 0L,
+  val unitCostCents: Long = 0L,
+  val lineTotalCents: Long = 0L,
+  val lineCostCents: Long = 0L,
+  val returnedQuantity: Double = 0.0,
+)
+
 data class ServerSaleDto(
   val id: Long,
   val receiptNumber: String,
@@ -384,6 +400,7 @@ data class ServerSaleDto(
   val returnNotes: String,
   val storeId: Long? = null,
   val sellerUserId: Long? = null,
+  val items: List<ServerSaleItemDto> = emptyList(),
 )
 
 data class ServerExpenseDto(
@@ -623,13 +640,19 @@ object ServerJsonParser {
 
   fun resolveMediaUrl(baseUrl: String, pathOrUrl: String?): String? {
     val raw = pathOrUrl?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) } ?: return null
-    if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
+    if (
+      raw.startsWith("file://", ignoreCase = true) ||
+      raw.startsWith("content://", ignoreCase = true) ||
+      raw.startsWith("/data/", ignoreCase = true) ||
+      raw.startsWith("/storage/", ignoreCase = true) ||
+      raw.startsWith("/cache/", ignoreCase = true)
+    ) {
+      return null
+    }
+    if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true) || raw.startsWith("data:", ignoreCase = true)) {
       return raw
     }
     val cleanBase = baseUrl.trim().trimEnd('/')
-    if (raw.startsWith("/data/", ignoreCase = true) || raw.startsWith("/storage/", ignoreCase = true)) {
-      return raw
-    }
     if (raw.startsWith("/")) {
       return if (cleanBase.isNotEmpty()) "$cleanBase$raw" else raw
     }
@@ -995,6 +1018,7 @@ object ServerJsonParser {
   }
 
   fun parseStoreShiftObject(obj: JSONObject): ServerStoreShiftDto {
+    val summaryObj = obj.optJSONObject("summary")
     return ServerStoreShiftDto(
       id = jsonLongOrNull(obj, "shift_id") ?: obj.optLong("id", 0L),
       cycleId = jsonLongOrNull(obj, "cycle_id"),
@@ -1013,6 +1037,12 @@ object ServerJsonParser {
       salesCount = obj.optInt("sales_count", 0),
       salesTotalCents = obj.optLong("sales_total_cents", 0L),
       expensesTotalCents = obj.optLong("expenses_total_cents", 0L),
+      inventoryDifferenceCents = jsonLongOrNull(obj, "inventory_difference_cents")
+        ?: jsonLongOrNull(obj, "stock_difference_cents")
+        ?: summaryObj?.let { jsonLongOrNull(it, "inventory_difference_cents") ?: jsonLongOrNull(it, "stock_diff_cents") }
+        ?: 0L,
+      netBalanceCents = jsonLongOrNull(obj, "net_balance_cents")
+        ?: summaryObj?.let { jsonLongOrNull(it, "net_balance_cents") },
       notes = obj.optString("notes", ""),
     )
   }
@@ -1249,11 +1279,36 @@ object ServerJsonParser {
     return buildList {
       for (i in 0 until arr.length()) {
         val obj = arr.getJSONObject(i)
+        val saleId = obj.getLong("id")
+        val itemsArr = obj.optJSONArray("items") ?: obj.optJSONArray("sale_items")
+        val parsedItems = if (itemsArr != null) {
+          buildList {
+            for (j in 0 until itemsArr.length()) {
+              val it = itemsArr.optJSONObject(j) ?: continue
+              val pid = jsonLongOrNull(it, "product_id") ?: jsonLongOrNull(it, "productId") ?: continue
+              add(
+                ServerSaleItemDto(
+                  id = it.optLong("id", 0L),
+                  saleId = saleId,
+                  productId = pid,
+                  productCodeSnapshot = it.optString("productCodeSnapshot", it.optString("product_code_snapshot", it.optString("code", ""))),
+                  productNameSnapshot = it.optString("productNameSnapshot", it.optString("product_name_snapshot", it.optString("name", ""))),
+                  quantity = it.optDouble("quantity", 0.0),
+                  unitPriceCents = it.optLong("unitPriceCents", it.optLong("unit_price_cents", 0L)),
+                  unitCostCents = it.optLong("unitCostCents", it.optLong("unit_cost_cents", 0L)),
+                  lineTotalCents = it.optLong("lineTotalCents", it.optLong("line_total_cents", 0L)),
+                  lineCostCents = it.optLong("lineCostCents", it.optLong("line_cost_cents", 0L)),
+                  returnedQuantity = it.optDouble("returnedQuantity", it.optDouble("returned_quantity", 0.0)),
+                )
+              )
+            }
+          }
+        } else emptyList()
         add(
           ServerSaleDto(
-            id = obj.getLong("id"),
+            id = saleId,
             receiptNumber = obj.optString("receiptNumber", obj.optString("receipt_number", "")),
-            clientOperationId = obj.optString("clientOperationId", "srv-sale-${obj.getLong("id")}"),
+            clientOperationId = obj.optString("clientOperationId", "srv-sale-$saleId"),
             customerName = obj.optString("customerName", ""),
             currencyCode = obj.optString("currencyCode", "CUP"),
             currencySymbol = obj.optString("currencySymbol", "CUP "),
@@ -1276,6 +1331,7 @@ object ServerJsonParser {
             returnNotes = obj.optString("returnNotes", ""),
             storeId = jsonLongOrNull(obj, "storeId") ?: jsonLongOrNull(obj, "store_id"),
             sellerUserId = jsonLongOrNull(obj, "sellerUserId") ?: jsonLongOrNull(obj, "seller_user_id"),
+            items = parsedItems,
           )
         )
       }

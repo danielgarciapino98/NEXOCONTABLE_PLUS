@@ -700,4 +700,261 @@ class ServerClientTest {
       server.stop(0)
     }
   }
+
+  @Test
+  fun `detectImageMeta and resolveMediaUrl validate image headers and reject local filesystem paths`() {
+    val client = NexoApiClient()
+    assertEquals("png" to "image/png", client.detectImageMeta(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D), "jpg", "image/jpeg"))
+    assertEquals("jpg" to "image/jpeg", client.detectImageMeta(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()), "png", "image/png"))
+    assertEquals("webp" to "image/webp", client.detectImageMeta("RIFF1234WEBP".toByteArray(), "jpg", "image/jpeg"))
+    assertEquals("gif" to "image/gif", client.detectImageMeta("GIF89a".toByteArray(), "jpg", "image/jpeg"))
+    assertEquals("jpg" to "image/jpeg", client.detectImageMeta(byteArrayOf(1, 2, 3, 4), "jpg", "image/jpeg"))
+
+    assertNull(ServerJsonParser.resolveMediaUrl("http://192.168.1.10:8765", "file:///storage/emulated/0/a.jpg"))
+    assertNull(ServerJsonParser.resolveMediaUrl("http://192.168.1.10:8765", "content://media/external/images/1"))
+    assertNull(ServerJsonParser.resolveMediaUrl("http://192.168.1.10:8765", "/data/user/0/com.example/files/a.jpg"))
+    assertNull(ServerJsonParser.resolveMediaUrl("http://192.168.1.10:8765", "/storage/emulated/0/DCIM/a.jpg"))
+    assertEquals(
+      "http://192.168.1.10:8765/media/products/a.webp",
+      ServerJsonParser.resolveMediaUrl("http://192.168.1.10:8765", "/media/products/a.webp"),
+    )
+  }
+
+  @Test
+  fun `parseSales preserves item lines and replaceSyncedSales persists SaleItemEntity rows`() = runBlocking {
+    val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<NexoApplication>()
+    val repo = app.container.repository
+    val parsedProds = ServerJsonParser.parseProducts(
+      """[{"id":50,"code":"C-50","name":"Café Molido","costPriceCents":500,"salePriceCents":900,"stock":10,"minStock":1,"isActive":1,"updatedAt":100}]"""
+    )
+    repo.upsertSyncedProducts(parsedProds, fullReplace = true, serverBaseUrl = "http://127.0.0.1:8765")
+
+    val parsedSales = ServerJsonParser.parseSales(
+      """[{
+        "id": 901,
+        "receipt_number": "V-0901",
+        "client_operation_id": "op-901",
+        "customer_name": "Cliente Mostrador",
+        "currency_code": "CUP",
+        "currency_symbol": "CUP ",
+        "subtotal_cents": 1800,
+        "discount_cents": 0,
+        "total_cents": 1800,
+        "total_cost_cents": 1000,
+        "gross_profit_cents": 800,
+        "payment_method": "Efectivo",
+        "amount_paid_cents": 2000,
+        "change_cents": 200,
+        "performed_by": "ana",
+        "timestamp": 1710000000000,
+        "items": [{
+          "id": 101,
+          "sale_id": 901,
+          "product_id": 50,
+          "product_code_snapshot": "C-50",
+          "product_name_snapshot": "Café Molido",
+          "quantity": 2.0,
+          "unit_price_cents": 900,
+          "unit_cost_cents": 500,
+          "line_total_cents": 1800,
+          "line_cost_cents": 1000,
+          "returned_quantity": 0.0
+        }]
+      }]"""
+    )
+    assertEquals(1, parsedSales.size)
+    assertEquals(1, parsedSales[0].items.size)
+    assertEquals(50L, parsedSales[0].items[0].productId)
+
+    repo.replaceSyncedSales(parsedSales)
+    val syncedSale = repo.salesFlow.first().first { it.sale.id == 901L }
+    assertEquals(1, syncedSale.items.size)
+    assertEquals("C-50", syncedSale.items[0].productCodeSnapshot)
+    assertEquals("Café Molido", syncedSale.items[0].productNameSnapshot)
+    assertEquals(2.0, syncedSale.items[0].quantity, 0.001)
+    assertEquals(1800L, syncedSale.items[0].lineTotalCents)
+  }
+
+  @Test
+  fun `upload failures on createProduct updateProduct and savePaymentAccount surface explicit errors`() = runBlocking {
+    val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<NexoApplication>()
+    val serverPrefs = app.container.serverPreferences
+    serverPrefs.disconnectServer()
+
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext("/connect") { ex ->
+      val body = """{"service":"Servidor Nexo","api_version":"0.2.0","login_endpoint":"/auth/login","requires_individual_login":true,"needs_setup":false}"""
+      ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(body.toByteArray()) }
+    }
+    server.createContext("/auth/login") { ex ->
+      val body = """{"access_token":"owner-tok","expires_at":9999999999,"user":{"id":1,"username":"owner","display_name":"Dueño"}}"""
+      ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(body.toByteArray()) }
+    }
+    server.createContext("/auth/me") { ex ->
+      val body = """{"id":1,"username":"owner","display_name":"Dueño","active":1,"role":"OWNER","permissions":["business.admin","catalog.write","catalog.read","reports.read.all"]}"""
+      ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(body.toByteArray()) }
+    }
+    server.createContext("/products") { ex ->
+      val path = ex.requestURI.path
+      when {
+        path.endsWith("/image") -> {
+          val err = """{"detail":"Error escribiendo imagen en disco"}"""
+          ex.sendResponseHeaders(500, err.toByteArray().size.toLong())
+          ex.responseBody.use { it.write(err.toByteArray()) }
+        }
+        ex.requestMethod == "POST" -> {
+          val body = """{"id":5,"code":"P-5","name":"Producto Foto","costPriceCents":100,"salePriceCents":200}"""
+          ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+          ex.responseBody.use { it.write(body.toByteArray()) }
+        }
+        ex.requestMethod == "PATCH" -> {
+          val body = """{"id":5,"code":"P-5","name":"Producto Foto","costPriceCents":100,"salePriceCents":200}"""
+          ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+          ex.responseBody.use { it.write(body.toByteArray()) }
+        }
+        else -> {
+          val body = """[{"id":5,"code":"P-5","name":"Producto Foto","costPriceCents":100,"salePriceCents":200,"stock":10,"minStock":1,"isActive":1,"updatedAt":100}]"""
+          ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+          ex.responseBody.use { it.write(body.toByteArray()) }
+        }
+      }
+    }
+    server.createContext("/payment-accounts") { ex ->
+      val path = ex.requestURI.path
+      when {
+        path.endsWith("/qr") -> {
+          val err = """{"detail":"Error guardando QR"}"""
+          ex.sendResponseHeaders(500, err.toByteArray().size.toLong())
+          ex.responseBody.use { it.write(err.toByteArray()) }
+        }
+        ex.requestMethod == "POST" -> {
+          val body = """{"id":77,"holder_name":"Ana","bank_name":"BANDEC","account_or_card_number":"9224123456789012","is_active":true}"""
+          ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+          ex.responseBody.use { it.write(body.toByteArray()) }
+        }
+        else -> {
+          val body = """[{"id":77,"holder_name":"Ana","bank_name":"BANDEC","account_or_card_number":"9224123456789012","is_active":true}]"""
+          ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+          ex.responseBody.use { it.write(body.toByteArray()) }
+        }
+      }
+    }
+    server.createContext("/stores") { ex ->
+      val body = """[{"id":1,"name":"Tienda 1","code":"T1","location":"","is_active":true}]"""
+      ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(body.toByteArray()) }
+    }
+    server.createContext("/cash/registers") { ex ->
+      ex.sendResponseHeaders(200, 2); ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.createContext("/categories") { ex ->
+      ex.sendResponseHeaders(200, 2); ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.createContext("/inventory/warehouse") { ex ->
+      ex.sendResponseHeaders(200, 2); ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.createContext("/inventory/stores/1") { ex ->
+      ex.sendResponseHeaders(200, 2); ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.createContext("/inventory/alerts/low-stock") { ex ->
+      ex.sendResponseHeaders(200, 2); ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.createContext("/sales") { ex ->
+      ex.sendResponseHeaders(200, 2); ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.createContext("/expenses") { ex ->
+      ex.sendResponseHeaders(200, 2); ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.createContext("/users") { ex ->
+      ex.sendResponseHeaders(200, 2); ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.createContext("/cycles/current") { ex ->
+      ex.sendResponseHeaders(404, 2); ex.responseBody.use { it.write("{}".toByteArray()) }
+    }
+    server.createContext("/shifts/current") { ex ->
+      ex.sendResponseHeaders(404, 2); ex.responseBody.use { it.write("{}".toByteArray()) }
+    }
+    server.createContext("/closings/pending") { ex ->
+      ex.sendResponseHeaders(404, 2); ex.responseBody.use { it.write("{}".toByteArray()) }
+    }
+    server.createContext("/reports/overview") { ex ->
+      val body = """{"products":1,"warehouse_units":0,"seller_units":0,"active_sellers":0,"open_shifts":0,"active_registers":0}"""
+      ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(body.toByteArray()) }
+    }
+    server.createContext("/inventory/assignments") { ex ->
+      ex.sendResponseHeaders(200, 2); ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.createContext("/business") { ex ->
+      val body = """{"business_name":"Bodega Test","owner_name":"Dueño","currency_code":"CUP","currency_symbol":"CUP "}"""
+      ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(body.toByteArray()) }
+    }
+    server.createContext("/roles") { ex ->
+      ex.sendResponseHeaders(200, 2); ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.createContext("/permissions") { ex ->
+      ex.sendResponseHeaders(200, 2); ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.start()
+
+    try {
+      val baseUrl = "http://127.0.0.1:${server.address.port}"
+      val manager = NexoSyncManager(
+        apiClient = NexoApiClient(),
+        lanDiscovery = com.example.data.remote.LanServerDiscovery(),
+        serverPreferences = serverPrefs,
+        repository = app.container.repository,
+      )
+      manager.probeAndPair(baseUrl).getOrThrow()
+      manager.login("owner", "12345678").getOrThrow()
+      manager.stopPeriodicSync()
+
+      val fakePng = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+      val createRes = manager.createProduct(
+        code = "P-5",
+        name = "Producto Foto",
+        description = "",
+        category = "General",
+        costPriceCents = 100L,
+        salePriceCents = 200L,
+        minStock = 1.0,
+        initialQuantity = 10.0,
+        imageBytes = fakePng,
+      )
+      assertTrue(createRes.isFailure)
+      assertTrue(createRes.exceptionOrNull()?.message.orEmpty().contains("subir su foto", ignoreCase = true))
+
+      val updateRes = manager.updateProduct(
+        productId = 5L,
+        name = "Producto Foto Edit",
+        imageBytes = fakePng,
+      )
+      assertTrue(updateRes.isFailure)
+      assertTrue(updateRes.exceptionOrNull()?.message.orEmpty().contains("subir la foto", ignoreCase = true))
+
+      val qrRes = manager.savePaymentAccount(
+        existingId = null,
+        holderName = "Ana",
+        bankName = "BANDEC",
+        accountOrCardNumber = "9224123456789012",
+        phoneNumber = "",
+        currencyCode = "CUP",
+        qrImagePath = null,
+        qrBytes = fakePng,
+        qrBase64 = null,
+        supportsTransfer = true,
+        supportsTransfermovil = true,
+        keepExistingQrWhenNull = false,
+      )
+      assertTrue(qrRes.isFailure)
+      assertTrue(qrRes.exceptionOrNull()?.message.orEmpty().contains("subir el QR", ignoreCase = true))
+    } finally {
+      serverPrefs.disconnectServer()
+      server.stop(0)
+    }
+  }
 }

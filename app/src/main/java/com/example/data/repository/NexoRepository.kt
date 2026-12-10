@@ -2583,6 +2583,26 @@ class NexoRepository(
             )
           }
         )
+        val syncedItems = serverSales.flatMap { s ->
+          s.items.mapIndexed { idx, it ->
+            SaleItemEntity(
+              id = if (it.id > 0L) it.id else (s.id * 1000L + idx + 1L),
+              saleId = s.id,
+              productId = it.productId,
+              productCodeSnapshot = it.productCodeSnapshot,
+              productNameSnapshot = it.productNameSnapshot,
+              quantity = it.quantity,
+              unitPriceCents = it.unitPriceCents,
+              unitCostCents = it.unitCostCents,
+              lineTotalCents = it.lineTotalCents,
+              lineCostCents = it.lineCostCents,
+              returnedQuantity = it.returnedQuantity,
+            )
+          }
+        }
+        if (syncedItems.isNotEmpty()) {
+          saleDao.insertAllSaleItems(syncedItems)
+        }
       }
     }
   }

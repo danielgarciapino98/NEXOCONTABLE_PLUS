@@ -297,6 +297,10 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
           state.systemNotificationsEnabled,
           state.alertPrefsState,
           state.workShifts,
+          state.currentCycle,
+          state.currentStoreShift,
+          state.pendingClosings,
+          state.lowStockAlerts,
         ) {
           viewModel.syncSystemNotifications(appContext)
         }
@@ -549,6 +553,13 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onAuthorizeUserOnRegister = viewModel::authorizeUserOnRegister,
                     printerPaperWidthMm = printerPaperWidthMm,
                     onPrintTransferTicket = viewModel::printTransferTicket,
+                    onSaveTransferPdf = viewModel::saveTransferPdfToUri,
+                    onShareTransferPdf = viewModel::shareTransferPdf,
+                    onPrintTransferPdf = viewModel::printTransferPdf,
+                    onPrintCycleSummaryTicket = viewModel::printGlobalCycleSummaryTicket,
+                    onSaveCycleSummaryPdf = viewModel::saveGlobalCycleSummaryPdfToUri,
+                    onShareCycleSummaryPdf = viewModel::shareGlobalCycleSummaryPdf,
+                    onPrintCycleSummaryPdf = viewModel::printGlobalCycleSummaryPdf,
                     onMessage = viewModel::notifyMessage,
                     onLogout = viewModel::logout,
                   )
@@ -629,6 +640,9 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     lastCompletedTransfer = lastCompletedTransfer,
                     onDismissTransferReceipt = viewModel::dismissTransferReceipt,
                     onPrintTransferTicket = viewModel::printTransferTicket,
+                    onSaveTransferPdf = viewModel::saveTransferPdfToUri,
+                    onShareTransferPdf = viewModel::shareTransferPdf,
+                    onPrintTransferPdf = viewModel::printTransferPdf,
                     onMessage = viewModel::notifyMessage,
                   )
                   }

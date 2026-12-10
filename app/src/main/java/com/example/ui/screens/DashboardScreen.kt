@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,12 +39,14 @@ import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PointOfSale
 import androidx.compose.material.icons.outlined.Print
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ShoppingBag
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Sync
@@ -110,6 +113,7 @@ import com.example.ui.components.NexoLogoImage
 import com.example.ui.components.StatusPill
 import com.example.ui.components.StoreSelectorChips
 import com.example.ui.components.UserAvatar
+import com.example.ui.components.rememberBluetoothPrintController
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.LocalNexoColors
 import kotlinx.coroutines.delay
@@ -158,6 +162,13 @@ fun DashboardScreen(
   onAuthorizeUserOnRegister: (registerId: Long, userId: Long, onDone: () -> Unit) -> Unit = { _, _, cb -> cb() },
   printerPaperWidthMm: Int = 58,
   onPrintTransferTicket: (ServerAssignmentDto) -> Unit = {},
+  onSaveTransferPdf: (Context, Uri, ServerAssignmentDto) -> Unit = { _, _, _ -> },
+  onShareTransferPdf: (ServerAssignmentDto) -> Unit = {},
+  onPrintTransferPdf: (Context, ServerAssignmentDto) -> Unit = { _, _ -> },
+  onPrintCycleSummaryTicket: (ServerGlobalCycleSummaryDto) -> Unit = {},
+  onSaveCycleSummaryPdf: (Context, Uri, ServerGlobalCycleSummaryDto) -> Unit = { _, _, _ -> },
+  onShareCycleSummaryPdf: (ServerGlobalCycleSummaryDto) -> Unit = {},
+  onPrintCycleSummaryPdf: (Context, ServerGlobalCycleSummaryDto) -> Unit = { _, _ -> },
   onMessage: (String) -> Unit = {},
 ) {
   val nexo = LocalNexoColors.current
@@ -176,7 +187,6 @@ fun DashboardScreen(
   var showOpenShift by remember { mutableStateOf(false) }
   var showAlertsDialog by remember { mutableStateOf(false) }
   var showGlobalCloseDialog by remember { mutableStateOf(false) }
-  var showCashRegistersDialog by remember { mutableStateOf(false) }
   var showCycleSummaryDialog by remember { mutableStateOf<ServerGlobalCycleSummaryDto?>(null) }
   var ownerScopeStoreId by remember(state.isServerMode, state.isOwner, state.stores) {
     mutableStateOf<Long?>(null)
@@ -349,6 +359,10 @@ fun DashboardScreen(
   val serverLowStockAlerts = remember(state.lowStockAlerts, state.isServerMode, state.isOwner, state.isWarehouse) {
     if (state.isServerMode && (state.isOwner || state.isWarehouse)) state.lowStockAlerts else emptyList()
   }
+  var seenServerAlertKey by remember { mutableStateOf<String?>(null) }
+  val currentServerAlertKey = remember(serverLowStockAlerts) {
+    serverLowStockAlerts.joinToString("|") { "${it.storeId}:${it.productId}:${it.quantity}" }
+  }
   val showOutAlertCard = visibleOutProducts.isNotEmpty()
   val showLowAlertCard = visibleLowProducts.isNotEmpty()
   val visibleAlertCount = (if (showOutAlertCard) 1 else 0) +
@@ -360,7 +374,7 @@ fun DashboardScreen(
     ) + (
     if (showLowAlertCard && visibleLowProducts.any { it.id !in alertPrefs.seenLowStockAlertIds }) 1 else 0
     ) + visibleShiftAlerts.count { it.shiftId !in alertPrefs.seenShiftAlertIds } +
-    if (serverLowStockAlerts.isNotEmpty()) 1 else 0
+    if (serverLowStockAlerts.isNotEmpty() && seenServerAlertKey != currentServerAlertKey) 1 else 0
 
   val expensePalette = listOf(
     nexo.loss,
@@ -470,6 +484,7 @@ fun DashboardScreen(
               IconButton(
                 onClick = {
                   onMarkAlertsSeen(activeOutIds, activeLowIds, activeShiftIds)
+                  seenServerAlertKey = currentServerAlertKey
                   showAlertsDialog = true
                 },
                 modifier = Modifier.testTag("dashboard_alerts_bell"),
@@ -569,6 +584,7 @@ fun DashboardScreen(
                   serverBaseUrl = state.serverBaseUrl,
                   displayName = activeDisplayName,
                   size = 36.dp,
+                  authToken = state.authToken,
                 )
               }
               Text(
@@ -1583,6 +1599,22 @@ fun DashboardScreen(
   }
 
   showCycleSummaryDialog?.let { summary ->
+    val bluetoothPrint = rememberBluetoothPrintController { permanentlyDenied ->
+      onMessage(
+        if (permanentlyDenied) {
+          "Permiso de Bluetooth desactivado. Actívalo en Ajustes -> Aplicaciones para imprimir."
+        } else {
+          "Permiso de Bluetooth requerido para imprimir el ticket."
+        }
+      )
+    }
+    val saveCyclePdfLauncher = rememberLauncherForActivityResult(
+      contract = ActivityResultContracts.CreateDocument("application/pdf"),
+    ) { uri ->
+      if (uri != null) {
+        onSaveCycleSummaryPdf(context, uri, summary)
+      }
+    }
     AlertDialog(
       onDismissRequest = { showCycleSummaryDialog = null },
       title = { Text("Cuadre Global #${summary.cycleId}") },
@@ -1636,117 +1668,47 @@ fun DashboardScreen(
               }
             }
           }
+          HorizontalDivider()
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+              onClick = { bluetoothPrint.requestOrRun { onPrintCycleSummaryTicket(summary) } },
+              enabled = !state.isSyncing,
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("cycle_summary_print_ticket"),
+            ) {
+              Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(8.dp))
+              Text("Imprimir ticket ($printerPaperWidthMm mm)")
+            }
+            OutlinedButton(
+              onClick = { saveCyclePdfLauncher.launch("cuadre_global_${summary.cycleId}.pdf") },
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("cycle_summary_save_pdf"),
+            ) {
+              Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(8.dp))
+              Text("Guardar PDF")
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              OutlinedButton(
+                onClick = { onShareCycleSummaryPdf(summary) },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cycle_summary_share_pdf"),
+              ) {
+                Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Compartir", maxLines = 1)
+              }
+              OutlinedButton(
+                onClick = { onPrintCycleSummaryPdf(context, summary) },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cycle_summary_print_pdf"),
+              ) {
+                Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("PDF sistema", maxLines = 1)
+              }
+            }
+          }
         }
       },
       confirmButton = { TextButton(onClick = { showCycleSummaryDialog = null }) { Text("Cerrar") } },
-    )
-  }
-
-  if (showCashRegistersDialog) {
-    var newName by remember { mutableStateOf("") }
-    var newLocation by remember { mutableStateOf("") }
-    var newFloatInput by remember { mutableStateOf("0") }
-    var regErr by remember { mutableStateOf<String?>(null) }
-    var authorizingRegId by remember { mutableStateOf<Long?>(state.cashRegisters.firstOrNull()?.id) }
-
-    AlertDialog(
-      onDismissRequest = { showCashRegistersDialog = false },
-      title = { Text("Cajas registradoras y cajeros") },
-      text = {
-        Column(
-          modifier = Modifier.verticalScroll(rememberScrollState()),
-          verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          Text("Nueva caja registradora", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-          OutlinedTextField(
-            value = newName,
-            onValueChange = { newName = it; regErr = null },
-            label = { Text("Nombre (ej. Caja Principal)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          OutlinedTextField(
-            value = newLocation,
-            onValueChange = { newLocation = it },
-            label = { Text("Ubicación (opcional)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          OutlinedTextField(
-            value = newFloatInput,
-            onValueChange = { newFloatInput = it; regErr = null },
-            label = { Text("Fondo base inicial") },
-            prefix = { Text(sym) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          if (regErr != null) {
-            Text(regErr!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-          }
-          Button(
-            onClick = {
-              val floatCents = Formatters.parseMoneyToCents(newFloatInput)
-              when {
-                newName.isBlank() -> regErr = "Ingresa el nombre de la caja."
-                floatCents == null || floatCents < 0L -> regErr = "Fondo base inválido."
-                else -> onCreateCashRegister(newName.trim(), newLocation.trim(), floatCents) {
-                  newName = ""
-                  newLocation = ""
-                  newFloatInput = "0"
-                }
-              }
-            },
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Crear caja")
-          }
-
-          if (state.cashRegisters.isNotEmpty() && state.serverUsers.isNotEmpty()) {
-            HorizontalDivider()
-            Text("Autorizar usuario en caja", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Row(
-              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              state.cashRegisters.forEach { reg ->
-                FilterChip(
-                  selected = authorizingRegId == reg.id,
-                  onClick = { authorizingRegId = reg.id },
-                  label = { Text(reg.name, maxLines = 1) },
-                )
-              }
-            }
-            val targetRegId = authorizingRegId ?: state.cashRegisters.first().id
-            state.serverUsers.filter { it.isActive }.forEach { u ->
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(u.displayName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                  Text(
-                    text = "${u.username} • ${ServerUiLabels.roleSpanishName(u.role)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
-                OutlinedButton(
-                  onClick = { onAuthorizeUserOnRegister(targetRegId, u.id) {} },
-                  shape = RoundedCornerShape(10.dp),
-                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                ) { Text("Autorizar", maxLines = 1) }
-              }
-            }
-          }
-        }
-      },
-      confirmButton = {
-        TextButton(onClick = { showCashRegistersDialog = false }) { Text("Cerrar") }
-      },
     )
   }
 
@@ -1981,6 +1943,9 @@ fun DashboardScreen(
       isBusy = state.isSyncing,
       onDismiss = { selectedTransferForReceipt = null },
       onPrintTicket = onPrintTransferTicket,
+      onSavePdf = onSaveTransferPdf,
+      onSharePdf = onShareTransferPdf,
+      onPrintPdf = onPrintTransferPdf,
       onMessage = onMessage,
     )
   }

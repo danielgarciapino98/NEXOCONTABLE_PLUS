@@ -2165,6 +2165,73 @@ class NexoBusinessLogicTest {
     val createUserRes = repository.createSellerUser("Otro", "otro", "1111", callerUsername = seller.username)
     assertTrue(createUserRes.isFailure)
   }
+
+  @Test
+  fun `transfer receipt PDF and global cycle summary ticket and PDF render cleanly`() = runBlocking {
+    repository.setupBusinessAndAdmin("Multi Tienda", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
+    val prod = repository.saveProduct(null, "TRF-1", "Aceite 1L", "", "Alimentos", 400L, 650L, 20.0, 2.0, performedBy = "admin").getOrThrow()
+    val cfg = repository.businessConfigFlow.first()!!
+
+    val storeOrigin = com.example.data.remote.ServerStoreDto(id = 1L, name = "Tienda Norte", code = "TN")
+    val storeDest = com.example.data.remote.ServerStoreDto(id = 2L, name = "Tienda Sur", code = "TS")
+    val assignment = com.example.data.remote.ServerAssignmentDto(
+      id = 44L,
+      operationId = "op-trf-44",
+      sellerUserId = null,
+      sellerUsername = null,
+      assignedByName = "Almacenero Pepe",
+      status = "POSTED",
+      notes = "Reposición urgente",
+      createdAt = System.currentTimeMillis(),
+      items = listOf(com.example.data.remote.ServerAssignmentItemDto(productId = prod.id, quantity = 5.0)),
+      fromStoreId = storeOrigin.id,
+      toStoreId = storeDest.id,
+    )
+
+    val transferPdf = pdfGenerator.generateTransferReceiptPdf(
+      assignment = assignment,
+      stores = listOf(storeOrigin, storeDest),
+      products = listOf(prod),
+      config = cfg,
+    )
+    assertTrue(transferPdf.exists() && transferPdf.length() > 0L)
+
+    val summary = com.example.data.remote.ServerGlobalCycleSummaryDto(
+      cycleId = 12L,
+      status = "CLOSED",
+      openedAt = System.currentTimeMillis() - 3_600_000L,
+      closedAt = System.currentTimeMillis(),
+      stores = listOf(
+        com.example.data.remote.ServerGlobalCycleStoreSummaryDto(
+          storeId = 1L,
+          storeName = "Tienda Norte",
+          shiftId = 31L,
+          status = "COUNTED",
+          salesTotalCents = 12_500L,
+          cashExpectedCents = 10_000L,
+          cashCountedCents = 9_800L,
+          cashDifferenceCents = -200L,
+          netProfitCents = 4_200L,
+        )
+      ),
+      totalSalesCents = 12_500L,
+      totalCashExpectedCents = 10_000L,
+      totalCashCountedCents = 9_800L,
+      totalCashDifferenceCents = -200L,
+      totalStoreExpensesCents = 500L,
+      totalGeneralExpensesCents = 300L,
+      totalShrinkageCents = 100L,
+      totalNetProfitCents = 3_900L,
+    )
+
+    val ticketPreview = TicketPrinter.globalCycleSummaryPreview(summary, cfg, 58)
+    assertTrue(ticketPreview.contains("CUADRE GLOBAL #12"))
+    assertTrue(ticketPreview.contains("Tienda Norte"))
+    assertTrue(ticketPreview.contains("UTILIDAD NETA:"))
+
+    val cyclePdf = pdfGenerator.generateGlobalCycleSummaryPdf(summary, cfg)
+    assertTrue(cyclePdf.exists() && cyclePdf.length() > 0L)
+  }
 }
 
 

@@ -677,11 +677,13 @@ private fun buildKpiDrillDown(
 
   fun salesRows(showProfit: Boolean = false): List<KpiDrillDownRow> = salesInRange.map { s ->
     val sSym = s.sale.currencySymbol.ifBlank { sym }
+    val amountCents = if (showProfit) s.sale.netGrossProfitCents else s.sale.netTotalCents
+    val returnNote = if (s.sale.hasReturns) " • Dev. aplicada" else ""
     KpiDrillDownRow(
       title = "Venta ${s.sale.receiptNumber}",
-      subtitle = "${s.sale.paymentMethod} • ${s.sale.performedBy} • ${Formatters.formatDateTime(s.sale.timestamp, df)}",
-      value = Formatters.formatMoney(if (showProfit) s.sale.grossProfitCents else s.sale.totalCents, sSym),
-      isNegative = showProfit && s.sale.grossProfitCents < 0L,
+      subtitle = "${s.sale.paymentMethod} • ${s.sale.performedBy} • ${Formatters.formatDateTime(s.sale.timestamp, df)}$returnNote",
+      value = Formatters.formatMoney(amountCents, sSym),
+      isNegative = showProfit && amountCents < 0L,
     )
   }
 
@@ -730,7 +732,7 @@ private fun buildKpiDrillDown(
           KpiDrillDownRow(
             title = "Venta ${s.sale.receiptNumber}",
             subtitle = "${s.items.size} prod. • ${Formatters.formatDateTime(s.sale.timestamp, df)}",
-            value = Formatters.formatMoney(s.sale.totalCostCents, sSym),
+            value = Formatters.formatMoney(s.sale.netCostCents, sSym),
             isNegative = true,
           )
         }
@@ -761,7 +763,7 @@ private fun buildKpiDrillDown(
           KpiDrillDownRow(
             title = "Costo ${s.sale.receiptNumber}",
             subtitle = "${s.items.size} productos • ${Formatters.formatDateTime(s.sale.timestamp, df)}",
-            value = Formatters.formatMoney(s.sale.totalCostCents, sym),
+            value = Formatters.formatMoney(s.sale.netCostCents, sym),
             isNegative = true,
           )
         }
@@ -882,8 +884,9 @@ private fun buildKpiDrillDown(
             serverShifts.filter { sh ->
               sh.status.equals("COUNTED", ignoreCase = true) && (storeIdFilter == null || sh.storeId == storeIdFilter)
             }.map { sh ->
-              val diff = ((sh.countedCashCents ?: sh.expectedCashCents) - sh.expectedCashCents) +
-                ((sh.countedTransferCents ?: sh.expectedTransferCents) - sh.expectedTransferCents)
+              val cashDiff = (sh.countedCashCents ?: sh.expectedCashCents) - sh.expectedCashCents
+              val transDiff = (sh.countedTransferCents ?: sh.expectedTransferCents) - sh.expectedTransferCents
+              val diff = sh.netBalanceCents ?: (cashDiff + transDiff + sh.inventoryDifferenceCents)
               val worker = nameByUser[sh.openedBy.lowercase()] ?: sh.openedBy
               KpiDrillDownRow(
                 title = "${sh.storeName.ifBlank { "Tienda #${sh.storeId}" }} • $worker",

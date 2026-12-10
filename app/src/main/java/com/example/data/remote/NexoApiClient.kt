@@ -395,6 +395,7 @@ class NexoApiClient(
     imageBase64: String? = null,
   ): Result<String?> = withContext(Dispatchers.IO) {
     runCatching {
+      val (ext, mime) = detectImageMeta(imageBytes, defaultExt = "jpg", defaultMime = "image/jpeg")
       val paths = listOf("/products/$productId/image", "/api/products/$productId/image")
       var lastErr: Throwable? = null
       for (path in paths) {
@@ -404,8 +405,8 @@ class NexoApiClient(
             path = path,
             token = token,
             fieldName = "image",
-            fileName = "product_$productId.jpg",
-            mimeType = "image/jpeg",
+            fileName = "product_$productId.$ext",
+            mimeType = mime,
             bytes = imageBytes,
           )
           val obj = runCatching { JSONObject(raw) }.getOrNull()
@@ -541,6 +542,7 @@ class NexoApiClient(
     qrBase64: String? = null,
   ): Result<String?> = withContext(Dispatchers.IO) {
     runCatching {
+      val (ext, mime) = detectImageMeta(qrBytes, defaultExt = "png", defaultMime = "image/png")
       val paths = listOf("/payment-accounts/$accountId/qr", "/api/payment-accounts/$accountId/qr")
       var lastErr: Throwable? = null
       for (path in paths) {
@@ -550,8 +552,8 @@ class NexoApiClient(
             path = path,
             token = token,
             fieldName = "image",
-            fileName = "qr_$accountId.png",
-            mimeType = "image/png",
+            fileName = "qr_$accountId.$ext",
+            mimeType = mime,
             bytes = qrBytes,
           )
           val obj = runCatching { JSONObject(raw) }.getOrNull()
@@ -1289,5 +1291,48 @@ class NexoApiClient(
         })
       }
     }
+  }
+
+  internal fun detectImageMeta(
+    bytes: ByteArray,
+    defaultExt: String,
+    defaultMime: String,
+  ): Pair<String, String> {
+    if (bytes.size >= 4 &&
+      bytes[0] == 0x89.toByte() &&
+      bytes[1] == 0x50.toByte() &&
+      bytes[2] == 0x4E.toByte() &&
+      bytes[3] == 0x47.toByte()
+    ) {
+      return "png" to "image/png"
+    }
+    if (bytes.size >= 3 &&
+      bytes[0] == 0xFF.toByte() &&
+      bytes[1] == 0xD8.toByte() &&
+      bytes[2] == 0xFF.toByte()
+    ) {
+      return "jpg" to "image/jpeg"
+    }
+    if (bytes.size >= 12 &&
+      bytes[0] == 'R'.code.toByte() &&
+      bytes[1] == 'I'.code.toByte() &&
+      bytes[2] == 'F'.code.toByte() &&
+      bytes[3] == 'F'.code.toByte() &&
+      bytes[8] == 'W'.code.toByte() &&
+      bytes[9] == 'E'.code.toByte() &&
+      bytes[10] == 'B'.code.toByte() &&
+      bytes[11] == 'P'.code.toByte()
+    ) {
+      return "webp" to "image/webp"
+    }
+    if (bytes.size >= 4 &&
+      bytes[0] == 'G'.code.toByte() &&
+      bytes[1] == 'I'.code.toByte() &&
+      bytes[2] == 'F'.code.toByte() &&
+      bytes[3] == '8'.code.toByte()
+    ) {
+      return "gif" to "image/gif"
+    }
+    return defaultExt to defaultMime
   }
 }

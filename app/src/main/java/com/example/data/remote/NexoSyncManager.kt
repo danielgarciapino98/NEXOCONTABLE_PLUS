@@ -980,14 +980,22 @@ class NexoSyncManager(
       imageBase64 = imageBase64,
     ).getOrThrow()
     var uploadedResolvedUrl: String? = null
+    var uploadErr: Throwable? = null
     if (imageBytes != null && imageBytes.isNotEmpty()) {
-      apiClient.uploadProductImage(cfg.serverBaseUrl, cfg.authToken, productId, imageBytes, imageBase64)
-        .onSuccess { rawUrl ->
-          uploadedResolvedUrl = ServerJsonParser.resolveMediaUrl(cfg.serverBaseUrl, rawUrl)
-        }
+      val uploadRes = apiClient.uploadProductImage(cfg.serverBaseUrl, cfg.authToken, productId, imageBytes, imageBase64)
+      uploadRes.onSuccess { rawUrl ->
+        uploadedResolvedUrl = ServerJsonParser.resolveMediaUrl(cfg.serverBaseUrl, rawUrl)
+      }.onFailure { err ->
+        uploadErr = err
+      }
     }
     pullAll()
-    val fallbackImg = uploadedResolvedUrl ?: localImagePath
+    val syncedImg = repository.productsFlow.first().firstOrNull { it.id == productId }?.imagePath
+      ?.takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+    if (imageBytes != null && imageBytes.isNotEmpty() && uploadedResolvedUrl == null && syncedImg == null && uploadErr != null) {
+      throw IllegalStateException("Producto creado, pero falló subir su foto al servidor: ${uploadErr?.message ?: "error"}")
+    }
+    val fallbackImg = uploadedResolvedUrl ?: syncedImg ?: localImagePath
     if (!fallbackImg.isNullOrBlank()) {
       repository.updateProductImagePath(productId, fallbackImg, clear = false)
     }
@@ -1026,6 +1034,7 @@ class NexoSyncManager(
       removeImage = removeImage,
     ).getOrThrow()
     var uploadedResolvedUrl: String? = null
+    var uploadErr: Throwable? = null
     if (removeImage) {
       apiClient.deleteProductImage(cfg.serverBaseUrl, cfg.authToken, productId)
       repository.updateProductImagePath(productId, null, clear = true)
@@ -1033,6 +1042,9 @@ class NexoSyncManager(
       apiClient.uploadProductImage(cfg.serverBaseUrl, cfg.authToken, productId, imageBytes, imageBase64)
         .onSuccess { rawUrl ->
           uploadedResolvedUrl = ServerJsonParser.resolveMediaUrl(cfg.serverBaseUrl, rawUrl)
+        }
+        .onFailure { err ->
+          uploadErr = err
         }
       val immediatePath = uploadedResolvedUrl ?: localImagePath
       if (!immediatePath.isNullOrBlank()) {
@@ -1045,7 +1057,12 @@ class NexoSyncManager(
     if (removeImage) {
       repository.updateProductImagePath(productId, null, clear = true)
     } else {
-      val fallbackImg = uploadedResolvedUrl ?: localImagePath
+      val syncedImg = repository.productsFlow.first().firstOrNull { it.id == productId }?.imagePath
+        ?.takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+      if (imageBytes != null && imageBytes.isNotEmpty() && uploadedResolvedUrl == null && syncedImg == null && uploadErr != null) {
+        throw IllegalStateException("Cambios guardados, pero falló subir la foto al servidor: ${uploadErr?.message ?: "error"}")
+      }
+      val fallbackImg = uploadedResolvedUrl ?: syncedImg ?: localImagePath
       if (!fallbackImg.isNullOrBlank()) {
         repository.updateProductImagePath(productId, fallbackImg, clear = false)
       }
@@ -1085,13 +1102,24 @@ class NexoSyncManager(
     )
     if (apiRes.isSuccess) {
       val savedDto = apiRes.getOrThrow()
+      var qrUploadErr: Throwable? = null
+      var uploadedQrUrl: String? = null
       if (savedDto.id > 0L && qrBytes != null && qrBytes.isNotEmpty()) {
         apiClient.uploadPaymentAccountQr(cfg.serverBaseUrl, cfg.authToken, savedDto.id, qrBytes, qrBase64)
+          .onSuccess { uploadedQrUrl = it }
+          .onFailure { qrUploadErr = it }
       }
       val freshList = apiClient.getPaymentAccounts(cfg.serverBaseUrl, cfg.authToken).getOrNull()
       if (freshList != null) {
         repository.replaceSyncedPaymentAccounts(freshList, cfg.serverBaseUrl)
+        val syncedHasQr = freshList.firstOrNull { it.id == savedDto.id }?.let { !it.qrUrl.isNullOrBlank() || !it.qrBase64.isNullOrBlank() } == true
+        if (qrBytes != null && qrBytes.isNotEmpty() && uploadedQrUrl == null && !syncedHasQr && qrUploadErr != null) {
+          throw IllegalStateException("Cuenta guardada, pero falló subir el QR al servidor: ${qrUploadErr?.message ?: "error"}")
+        }
       } else {
+        if (qrBytes != null && qrBytes.isNotEmpty() && uploadedQrUrl == null && savedDto.qrUrl.isNullOrBlank() && qrUploadErr != null) {
+          throw IllegalStateException("Cuenta guardada, pero falló subir el QR al servidor: ${qrUploadErr?.message ?: "error"}")
+        }
         repository.savePaymentAccount(
           existingId = existingId ?: savedDto.id.takeIf { it > 0L },
           holderName = holderName,
@@ -1099,7 +1127,7 @@ class NexoSyncManager(
           accountOrCardNumber = accountOrCardNumber,
           phoneNumber = phoneNumber,
           currencyCode = currencyCode,
-          qrImagePath = ServerJsonParser.resolveMediaUrl(cfg.serverBaseUrl, savedDto.qrUrl) ?: qrImagePath,
+          qrImagePath = ServerJsonParser.resolveMediaUrl(cfg.serverBaseUrl, uploadedQrUrl ?: savedDto.qrUrl) ?: qrImagePath,
           supportsTransfer = supportsTransfer,
           supportsTransfermovil = supportsTransfermovil,
           keepExistingQrWhenNull = keepExistingQrWhenNull,
@@ -1109,7 +1137,7 @@ class NexoSyncManager(
     } else {
       val err = apiRes.exceptionOrNull()
       if (err is ApiHttpException && (err.statusCode == 404 || err.statusCode == 405)) {
-        val localSaved = repository.savePaymentAccount(
+        repository.savePaymentAccount(
           existingId = existingId,
           holderName = holderName,
           bankName = bankName,
@@ -1123,12 +1151,10 @@ class NexoSyncManager(
           callerUsername = callerUsername,
         ).getOrThrow()
         mirrorPaymentAccountsToBusiness(cfg)
-        localSaved
       } else {
         throw (err ?: IllegalStateException("No se pudo guardar la cuenta en el servidor"))
       }
     }
-    Unit
   }
 
   suspend fun deletePaymentAccount(accountId: Long, callerUsername: String? = null): Result<Unit> = runCatching {

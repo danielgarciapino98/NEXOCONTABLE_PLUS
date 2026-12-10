@@ -71,11 +71,15 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -315,6 +319,16 @@ private fun SettingsTab(
   }
 
   var btRefreshTick by remember { mutableIntStateOf(0) }
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        btRefreshTick++
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
   val btAdapter = remember { BluetoothAdapter.getDefaultAdapter() }
   val isBtAdapterEnabled = remember(btController.hasPermission, btRefreshTick) { btAdapter?.isEnabled == true }
   val bondedPrinters = remember(btController.hasPermission, isBtAdapterEnabled, btRefreshTick) {
@@ -328,7 +342,15 @@ private fun SettingsTab(
       emptyList()
     } else {
       try {
-        btAdapter?.bondedDevices?.map { it.address to (it.name ?: it.address) } ?: emptyList()
+        btAdapter?.bondedDevices?.map { dev ->
+          val rawName = dev.name?.trim().orEmpty()
+          val label = if (rawName.isEmpty() || rawName.equals(dev.address, ignoreCase = true)) {
+            dev.address
+          } else {
+            "$rawName (${dev.address})"
+          }
+          dev.address to label
+        }?.sortedBy { it.second.lowercase() } ?: emptyList()
       } catch (_: SecurityException) {
         emptyList()
       }
@@ -385,6 +407,7 @@ private fun SettingsTab(
               serverBaseUrl = state.serverBaseUrl,
               displayName = authUser.displayName,
               size = 52.dp,
+              authToken = state.authToken,
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
               Text(authUser.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -1382,6 +1405,7 @@ private fun UsersManagementTab(
                   serverBaseUrl = state.serverBaseUrl,
                   displayName = user.displayName,
                   size = 44.dp,
+                  authToken = state.authToken,
                 )
                 Column(modifier = Modifier.weight(1f)) {
                   Text(
@@ -1683,6 +1707,7 @@ private fun UsersManagementTab(
               serverBaseUrl = state.serverBaseUrl,
               displayName = target.displayName,
               size = 46.dp,
+              authToken = state.authToken,
             )
             OutlinedButton(
               onClick = {

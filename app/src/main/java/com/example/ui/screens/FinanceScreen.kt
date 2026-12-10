@@ -832,6 +832,8 @@ private fun UnifiedFinanceScreen(
       onDecodeCropBitmapFromFile = onDecodeCropBitmapFromFile,
       onSaveCroppedBitmap = onSaveCroppedBitmap,
       onUpdateProductSalePrice = onUpdateProductSalePrice,
+      serverBaseUrl = state.serverBaseUrl,
+      authToken = state.authToken,
       onConfirm = { supplier, dateMs, method, notes ->
         onConfirmPurchase(supplier, dateMs, method, notes) { showNewPurchase = false }
       },
@@ -957,7 +959,7 @@ private fun PurchasesTab(
   val nexo = LocalNexoColors.current
   val sym = state.config?.currencySymbol ?: "$"
   val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
-  val canWrite = true
+  val canWrite = !state.isServerMode || state.canWriteWarehouse || state.isAdmin
 
   var showNewPurchaseDialog by remember { mutableStateOf(false) }
   var pendingPayPurchase by remember { mutableStateOf<PurchaseEntity?>(null) }
@@ -1105,6 +1107,8 @@ private fun PurchasesTab(
       onRemoveLine = onRemoveFromPurchaseCart,
       onDismiss = { showNewPurchaseDialog = false },
       onCreateProduct = onCreateProduct,
+      serverBaseUrl = state.serverBaseUrl,
+      authToken = state.authToken,
       onConfirm = { supplier, dateMs, method, notes ->
         onConfirmPurchase(supplier, dateMs, method, notes) {
           showNewPurchaseDialog = false
@@ -1151,6 +1155,8 @@ private fun NewPurchaseDialog(
   onDecodeCropBitmapFromFile: (suspend (File) -> Result<Bitmap>)? = null,
   onSaveCroppedBitmap: ((Bitmap, (String) -> Unit) -> Unit)? = null,
   onUpdateProductSalePrice: (Long, Long, (ProductEntity) -> Unit) -> Unit = { _, _, _ -> },
+  serverBaseUrl: String = "",
+  authToken: String = "",
   onConfirm: (supplier: String, dateMs: Long, method: PaymentMethod, notes: String) -> Unit,
 ) {
   val nexo = LocalNexoColors.current
@@ -1894,6 +1900,8 @@ private fun NewPurchaseDialog(
       titleOverride = "Nuevo producto para entrada",
       confirmButtonLabel = "Crear y agregar",
       activeProductsCount = products.size,
+      serverBaseUrl = serverBaseUrl,
+      authToken = authToken,
       onDismiss = {
         prefillCreateCode = null
         onClearScannedProductCode()
@@ -2527,7 +2535,7 @@ private fun ExpensesTab(
   val nexo = LocalNexoColors.current
   val sym = state.config?.currencySymbol ?: "$"
   val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
-  val canWrite = true
+  val canWrite = !state.isServerMode || state.canCreateExpense || state.isAdmin
   var showExpenseDialog by remember { mutableStateOf(false) }
   var selectedCategory by remember { mutableStateOf("Todas") }
 
@@ -2880,7 +2888,7 @@ private fun CashTab(
   val nexo = LocalNexoColors.current
   val sym = state.config?.currencySymbol ?: "CUP "
   val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
-  val canWrite = true
+  val canWrite = !state.isServerMode || state.isAdmin || state.hasPermission("cash.operate")
   val summary = state.cashSummary
 
   var manualMovementIsIncome by remember { mutableStateOf<Boolean?>(null) }
@@ -3180,11 +3188,7 @@ private fun ManualCashDialog(
           modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
           horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          val allowedChannels = if (isIncome) {
-            listOf(PaymentMethod.CASH, PaymentMethod.TRANSFERMOVIL, PaymentMethod.TRANSFER)
-          } else {
-            listOf(PaymentMethod.CASH, PaymentMethod.TRANSFERMOVIL, PaymentMethod.TRANSFER, PaymentMethod.CARD)
-          }
+          val allowedChannels = listOf(PaymentMethod.CASH, PaymentMethod.TRANSFERMOVIL, PaymentMethod.TRANSFER)
           allowedChannels.forEach { m ->
             FilterChip(
               selected = selectedChannel == m,

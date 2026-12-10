@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -23,9 +27,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -36,11 +42,13 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -478,8 +486,17 @@ fun TransferReceiptDialog(
   isBusy: Boolean,
   onDismiss: () -> Unit,
   onPrintTicket: (ServerAssignmentDto) -> Unit,
+  onSavePdf: (Context, Uri, ServerAssignmentDto) -> Unit = { _, _, _ -> },
+  onSharePdf: (ServerAssignmentDto) -> Unit = {},
+  onPrintPdf: (Context, ServerAssignmentDto) -> Unit = { _, _ -> },
   onMessage: (String) -> Unit,
 ) {
+  val context = LocalContext.current
+  val savePdfLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.CreateDocument("application/pdf"),
+  ) { uri ->
+    if (uri != null) onSavePdf(context, uri, assignment)
+  }
   val btController = rememberBluetoothPrintController { permanentlyDenied ->
     onMessage(
       if (permanentlyDenied) {
@@ -531,6 +548,33 @@ fun TransferReceiptDialog(
           Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(18.dp))
           Spacer(Modifier.width(8.dp))
           Text("Imprimir ticket ($printerPaperWidthMm mm)")
+        }
+        OutlinedButton(
+          onClick = { savePdfLauncher.launch("Nexo_Transferencia_${assignment.id}.pdf") },
+          enabled = !isBusy,
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("transfer_receipt_save_pdf"),
+        ) {
+          Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(8.dp))
+          Text("Guardar PDF")
+        }
+        OutlinedButton(
+          onClick = { onSharePdf(assignment) },
+          enabled = !isBusy,
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("transfer_receipt_share_pdf"),
+        ) {
+          Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(8.dp))
+          Text("Compartir PDF")
+        }
+        OutlinedButton(
+          onClick = { onPrintPdf(context, assignment) },
+          enabled = !isBusy,
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("transfer_receipt_print_pdf"),
+        ) {
+          Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(8.dp))
+          Text("Imprimir PDF")
         }
       }
     },

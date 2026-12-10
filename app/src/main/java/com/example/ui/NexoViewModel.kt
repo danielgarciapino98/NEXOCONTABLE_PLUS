@@ -1137,7 +1137,7 @@ class NexoViewModel(
   }
 
   private fun requireAdminAccess(actionLabel: String = "Esta función"): Boolean {
-    if (appState.value.isSeller) {
+    if (!appState.value.isAdmin) {
       notify("$actionLabel solo está disponible para el administrador.")
       return false
     }
@@ -1720,6 +1720,59 @@ class NexoViewModel(
     }
   }
 
+  fun shareTransferPdf(assignment: ServerAssignmentDto) {
+    val st = appState.value
+    val cfg = st.config ?: return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        runCatching {
+          val file = pdfGenerator.generateTransferReceiptPdf(assignment, st.stores, st.products, cfg)
+          pdfGenerator.sharePdf(file, "Compartir transferencia #${assignment.id}")
+        }.onFailure { notify("No se pudo generar el PDF de transferencia: ${it.message}") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun saveTransferPdfToUri(context: Context, uri: Uri, assignment: ServerAssignmentDto) {
+    val st = appState.value
+    val cfg = st.config ?: return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        val file = pdfGenerator.generateTransferReceiptPdf(assignment, st.stores, st.products, cfg)
+        withContext(Dispatchers.IO) {
+          context.contentResolver.openOutputStream(uri)?.use { out ->
+            file.inputStream().use { it.copyTo(out) }
+          } ?: error("No se pudo abrir la ubicación elegida")
+        }
+        notify("PDF de transferencia guardado correctamente")
+      } catch (e: Exception) {
+        notify("No se pudo guardar el PDF: ${e.message}")
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun printTransferPdf(activityContext: Context, assignment: ServerAssignmentDto) {
+    val st = appState.value
+    val cfg = st.config ?: return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        runCatching {
+          val file = pdfGenerator.generateTransferReceiptPdf(assignment, st.stores, st.products, cfg)
+          pdfGenerator.printPdf(activityContext, file, "Transferencia #${assignment.id}")
+        }.onFailure { notify("No se pudo imprimir el PDF: ${it.message}") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
   fun postInventoryShrinkage(
     storeId: Long?,
     productId: Long,
@@ -1958,7 +2011,10 @@ class NexoViewModel(
     newSalePriceCents: Long,
     onUpdated: (ProductEntity) -> Unit = {},
   ) {
-    if (!requireAdminAccess("Cambiar precios")) return
+    if (!appState.value.isAdmin && !appState.value.canManageCatalog) {
+      notify("Cambiar precios solo está disponible para el administrador o almacenero.")
+      return
+    }
     if (_isBusy.value) return
     val caller = currentAuthUsername()
     viewModelScope.launch {
@@ -1980,7 +2036,10 @@ class NexoViewModel(
   }
 
   fun setProductActive(productId: Long, active: Boolean, onDone: () -> Unit = {}) {
-    if (!requireAdminAccess("Archivar o reactivar productos")) return
+    if (!appState.value.isAdmin && !appState.value.canManageCatalog) {
+      notify("Archivar o reactivar productos solo está disponible para el administrador o almacenero.")
+      return
+    }
     if (_isBusy.value) return
     val caller = currentAuthUsername()
     viewModelScope.launch {
@@ -2005,7 +2064,10 @@ class NexoViewModel(
     note: String,
     onDone: () -> Unit,
   ) {
-    if (!requireAdminAccess("Ajustar inventario")) return
+    if (!appState.value.isAdmin && !appState.value.canWriteWarehouse) {
+      notify("Ajustar inventario solo está disponible para el administrador o almacenero.")
+      return
+    }
     if (_isBusy.value) return
     val product = appState.value.products.firstOrNull { it.id == productId } ?: return
     val delta = newStock - product.stock
@@ -2046,7 +2108,10 @@ class NexoViewModel(
     note: String,
     onDone: () -> Unit,
   ) {
-    if (!requireAdminAccess("Registrar bajas")) return
+    if (!appState.value.isAdmin && !appState.value.canAuditClosing) {
+      notify("Registrar bajas solo está disponible para el administrador o contador.")
+      return
+    }
     if (_isBusy.value) return
     val product = appState.value.products.firstOrNull { it.id == productId } ?: return
     if (quantity <= 0.0 || quantity > product.stock + 0.0001) {
@@ -2091,7 +2156,10 @@ class NexoViewModel(
     newSalePriceCents: Long? = null,
     onDone: () -> Unit,
   ) {
-    if (!requireAdminAccess("Movimientos de inventario")) return
+    if (!appState.value.isAdmin && !appState.value.canWriteWarehouse) {
+      notify("Movimientos de inventario solo está disponible para el administrador o almacenero.")
+      return
+    }
     if (_isBusy.value) return
     val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
     viewModelScope.launch {
@@ -2184,6 +2252,10 @@ class NexoViewModel(
     }
   }
 
+  private var lastNotifiedCycleAlertKey: String? = null
+  private var lastNotifiedPendingCountKey: String? = null
+  private var lastNotifiedServerLowStockKey: String? = null
+
   fun syncSystemNotifications(context: Context) {
     val st = appState.value
     if (st.authState !is AuthGateState.Authenticated || st.config == null) return
@@ -2194,16 +2266,38 @@ class NexoViewModel(
     val shiftAlerts = if (st.isAdmin) extractDiscrepantShiftAlerts(st.workShifts, st.users) else emptyList()
     val activeShiftIds = shiftAlerts.map { it.shiftId }.toSet()
 
+    val cycle = st.currentCycle
+    val storeShift = st.currentStoreShift
+    val isCycleClosing = st.isServerMode && (
+      cycle?.status.equals("CLOSING", ignoreCase = true) ||
+        storeShift?.status.equals("CLOSING_GRACE", ignoreCase = true)
+      )
+    val waitingShifts = if (st.isServerMode && (st.isAccountant || st.isOwner)) {
+      st.pendingClosings?.shifts.orEmpty().filter { it.status.equals("WAITING_COUNT", ignoreCase = true) }
+    } else {
+      emptyList()
+    }
+    val serverLow = if (st.isServerMode && (st.isOwner || st.isWarehouse)) st.lowStockAlerts else emptyList()
+
     viewModelScope.launch {
       repository.pruneRecoveredAlertStates(activeOutIds, activeLowIds, activeShiftIds)
       if (activeOutIds.isEmpty()) {
         NexoNotificationHelper.cancelAlert(context, NexoNotificationHelper.NOTIF_ID_OUT_OF_STOCK)
       }
-      if (activeLowIds.isEmpty()) {
+      if (activeLowIds.isEmpty() && serverLow.isEmpty()) {
+        lastNotifiedServerLowStockKey = null
         NexoNotificationHelper.cancelAlert(context, NexoNotificationHelper.NOTIF_ID_LOW_STOCK)
       }
       if (activeShiftIds.isEmpty() || st.isSeller) {
         NexoNotificationHelper.cancelAlert(context, NexoNotificationHelper.NOTIF_ID_SHIFT_DISCREPANCY)
+      }
+      if (!isCycleClosing) {
+        lastNotifiedCycleAlertKey = null
+        NexoNotificationHelper.cancelAlert(context, NexoNotificationHelper.NOTIF_ID_CYCLE_CLOSING)
+      }
+      if (waitingShifts.isEmpty()) {
+        lastNotifiedPendingCountKey = null
+        NexoNotificationHelper.cancelAlert(context, NexoNotificationHelper.NOTIF_ID_PENDING_COUNTS)
       }
       if (!st.systemNotificationsEnabled || !NexoNotificationHelper.hasPermission(context)) {
         return@launch
@@ -2232,6 +2326,19 @@ class NexoViewModel(
           message = "$sample$extra.",
         )
         changed = true
+      } else if (activeLowIds.isEmpty() && serverLow.isNotEmpty()) {
+        val key = serverLow.map { "${it.storeId}:${it.productId}:${it.quantity}" }.sorted().joinToString("|")
+        if (key != lastNotifiedServerLowStockKey) {
+          lastNotifiedServerLowStockKey = key
+          val sample = serverLow.take(3).joinToString(", ") { "${it.name} en ${it.storeName}" }
+          val extra = if (serverLow.size > 3) " y ${serverLow.size - 3} más" else ""
+          NexoNotificationHelper.postAlert(
+            context = context,
+            notificationId = NexoNotificationHelper.NOTIF_ID_LOW_STOCK,
+            title = "${serverLow.size} producto(s) con stock bajo en tiendas",
+            message = "$sample$extra.",
+          )
+        }
       }
       if (st.isAdmin && activeShiftIds.any { it !in prefs.notifiedShiftAlertIds && it !in prefs.dismissedShiftAlertIds }) {
         val sym = st.config.currencySymbol
@@ -2250,6 +2357,39 @@ class NexoViewModel(
           message = body,
         )
         changed = true
+      }
+      if (isCycleClosing) {
+        val cycleKey = "${cycle?.id}:${cycle?.status}:${storeShift?.id}:${storeShift?.status}"
+        if (cycleKey != lastNotifiedCycleAlertKey) {
+          lastNotifiedCycleAlertKey = cycleKey
+          val msg = if (storeShift?.status.equals("CLOSING_GRACE", ignoreCase = true)) {
+            "Tienes 5 minutos de gracia para terminar tus ventas en ${storeShift?.storeName?.ifBlank { "tu tienda" } ?: "tu tienda"} antes del conteo físico."
+          } else {
+            "La jornada #${cycle?.id ?: ""} entró en cierre. Completa los cobros pendientes."
+          }
+          NexoNotificationHelper.postAlert(
+            context = context,
+            notificationId = NexoNotificationHelper.NOTIF_ID_CYCLE_CLOSING,
+            title = "Cierre de jornada en curso",
+            message = msg,
+          )
+        }
+      }
+      if (waitingShifts.isNotEmpty()) {
+        val pendingKey = waitingShifts.map { it.id }.sorted().joinToString(",")
+        if (pendingKey != lastNotifiedPendingCountKey) {
+          lastNotifiedPendingCountKey = pendingKey
+          val storesText = waitingShifts.take(3).joinToString(", ") {
+            it.storeName.ifBlank { "Tienda #${it.storeId}" }
+          }
+          val extra = if (waitingShifts.size > 3) " y ${waitingShifts.size - 3} más" else ""
+          NexoNotificationHelper.postAlert(
+            context = context,
+            notificationId = NexoNotificationHelper.NOTIF_ID_PENDING_COUNTS,
+            title = "${waitingShifts.size} tienda(s) esperando conteo físico",
+            message = "$storesText$extra. Entra a Conteos para finalizar el cuadre.",
+          )
+        }
       }
       if (changed) {
         repository.updateNotifiedAlertSnapshot(activeOutIds, activeLowIds, activeShiftIds)
@@ -3082,6 +3222,73 @@ class NexoViewModel(
     }
   }
 
+  fun printGlobalCycleSummaryTicket(summary: ServerGlobalCycleSummaryDto) {
+    val config = appState.value.config ?: return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        val mac = repository.getTicketPrinterMac()
+        val widthMm = repository.getPrinterPaperWidthMm()
+        val encoding = repository.getPrinterEncoding()
+        TicketPrinter(mac, widthMm, encoding).printGlobalCycleSummary(summary, config)
+          .onSuccess { notify("Ticket de cuadre global enviado a la impresora") }
+          .onFailure { notify("No se pudo imprimir: ${it.message}") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun shareGlobalCycleSummaryPdf(summary: ServerGlobalCycleSummaryDto) {
+    val cfg = appState.value.config ?: return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        runCatching {
+          val file = pdfGenerator.generateGlobalCycleSummaryPdf(summary, cfg)
+          pdfGenerator.sharePdf(file, "Compartir Cuadre Global #${summary.cycleId}")
+        }.onFailure { notify("No se pudo generar el PDF global: ${it.message}") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun saveGlobalCycleSummaryPdfToUri(context: Context, uri: Uri, summary: ServerGlobalCycleSummaryDto) {
+    val cfg = appState.value.config ?: return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        val file = pdfGenerator.generateGlobalCycleSummaryPdf(summary, cfg)
+        withContext(Dispatchers.IO) {
+          context.contentResolver.openOutputStream(uri)?.use { out ->
+            file.inputStream().use { it.copyTo(out) }
+          } ?: error("No se pudo abrir la ubicación elegida")
+        }
+        notify("PDF de cuadre global guardado correctamente")
+      } catch (e: Exception) {
+        notify("No se pudo guardar el PDF: ${e.message}")
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun printGlobalCycleSummaryPdf(activityContext: Context, summary: ServerGlobalCycleSummaryDto) {
+    val cfg = appState.value.config ?: return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        runCatching {
+          val file = pdfGenerator.generateGlobalCycleSummaryPdf(summary, cfg)
+          pdfGenerator.printPdf(activityContext, file, "Cuadre Global #${summary.cycleId}")
+        }.onFailure { notify("No se pudo imprimir el PDF global: ${it.message}") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
   fun createCashRegister(
     name: String,
     location: String,
@@ -3398,7 +3605,10 @@ class NexoViewModel(
   }
 
   fun printPurchaseTicket(purchase: PurchaseWithItems) {
-    if (!requireAdminAccess("Entradas de mercancía")) return
+    if (!appState.value.isAdmin && !appState.value.canWriteWarehouse && !appState.value.canReadWarehouse) {
+      notify("Entradas de mercancía solo está disponible para el administrador o almacenero.")
+      return
+    }
     val config = appState.value.config ?: return
     viewModelScope.launch {
       _isBusy.value = true
@@ -3416,7 +3626,10 @@ class NexoViewModel(
   }
 
   fun sharePurchasePdf(purchase: PurchaseWithItems) {
-    if (!requireAdminAccess("Entradas de mercancía")) return
+    if (!appState.value.isAdmin && !appState.value.canWriteWarehouse && !appState.value.canReadWarehouse) {
+      notify("Entradas de mercancía solo está disponible para el administrador o almacenero.")
+      return
+    }
     val cfg = appState.value.config ?: return
     viewModelScope.launch {
       _isBusy.value = true
@@ -3432,7 +3645,10 @@ class NexoViewModel(
   }
 
   fun savePurchasePdfToUri(context: Context, uri: Uri, purchase: PurchaseWithItems) {
-    if (!requireAdminAccess("Entradas de mercancía")) return
+    if (!appState.value.isAdmin && !appState.value.canWriteWarehouse && !appState.value.canReadWarehouse) {
+      notify("Entradas de mercancía solo está disponible para el administrador o almacenero.")
+      return
+    }
     val cfg = appState.value.config ?: return
     viewModelScope.launch {
       _isBusy.value = true
@@ -3453,7 +3669,10 @@ class NexoViewModel(
   }
 
   fun printPurchasePdf(activityContext: Context, purchase: PurchaseWithItems) {
-    if (!requireAdminAccess("Entradas de mercancía")) return
+    if (!appState.value.isAdmin && !appState.value.canWriteWarehouse && !appState.value.canReadWarehouse) {
+      notify("Entradas de mercancía solo está disponible para el administrador o almacenero.")
+      return
+    }
     val cfg = appState.value.config ?: return
     viewModelScope.launch {
       _isBusy.value = true
@@ -3495,7 +3714,10 @@ class NexoViewModel(
   }
 
   fun printShiftTicket(shiftId: Long) {
-    if (!requireAdminAccess("Cierre de turno")) return
+    if (!appState.value.isAdmin && !appState.value.canAuditClosing) {
+      notify("Cierre de turno solo está disponible para el administrador o contador.")
+      return
+    }
     viewModelScope.launch {
       _isBusy.value = true
       try {
@@ -3580,7 +3802,10 @@ class NexoViewModel(
   }
 
   fun saveShiftPdfToUri(context: Context, uri: Uri, shiftId: Long) {
-    if (!requireAdminAccess("Cierre de turno")) return
+    if (!appState.value.isAdmin && !appState.value.canAuditClosing) {
+      notify("Cierre de turno solo está disponible para el administrador o contador.")
+      return
+    }
     val st = appState.value
     val cfg = st.config ?: return
     viewModelScope.launch {
@@ -3612,7 +3837,10 @@ class NexoViewModel(
   }
 
   fun shareShiftPdf(shiftId: Long) {
-    if (!requireAdminAccess("Cierre de turno")) return
+    if (!appState.value.isAdmin && !appState.value.canAuditClosing) {
+      notify("Cierre de turno solo está disponible para el administrador o contador.")
+      return
+    }
     val st = appState.value
     val cfg = st.config ?: return
     viewModelScope.launch {
@@ -3697,7 +3925,10 @@ class NexoViewModel(
   }
 
   fun printInventoryStockTicket() {
-    if (!requireAdminAccess("Inventario")) return
+    if (!appState.value.isAdmin && !appState.value.canReadWarehouse && !appState.value.canWriteWarehouse) {
+      notify("Inventario solo está disponible para el administrador, almacenero o contador.")
+      return
+    }
     val st = appState.value
     val config = st.config ?: return
     viewModelScope.launch {
@@ -3717,7 +3948,10 @@ class NexoViewModel(
   }
 
   fun shareAvailableInventoryPdf() {
-    if (!requireAdminAccess("Inventario")) return
+    if (!appState.value.isAdmin && !appState.value.canReadWarehouse && !appState.value.canWriteWarehouse) {
+      notify("Inventario solo está disponible para el administrador, almacenero o contador.")
+      return
+    }
     val st = appState.value
     val cfg = st.config ?: return
     viewModelScope.launch {
@@ -3734,7 +3968,10 @@ class NexoViewModel(
   }
 
   fun saveAvailableInventoryPdfToUri(context: Context, uri: Uri) {
-    if (!requireAdminAccess("Inventario")) return
+    if (!appState.value.isAdmin && !appState.value.canReadWarehouse && !appState.value.canWriteWarehouse) {
+      notify("Inventario solo está disponible para el administrador, almacenero o contador.")
+      return
+    }
     val st = appState.value
     val cfg = st.config ?: return
     viewModelScope.launch {
@@ -3756,7 +3993,10 @@ class NexoViewModel(
   }
 
   fun printAvailableInventoryPdf(activityContext: Context) {
-    if (!requireAdminAccess("Inventario")) return
+    if (!appState.value.isAdmin && !appState.value.canReadWarehouse && !appState.value.canWriteWarehouse) {
+      notify("Inventario solo está disponible para el administrador, almacenero o contador.")
+      return
+    }
     val st = appState.value
     val cfg = st.config ?: return
     viewModelScope.launch {
