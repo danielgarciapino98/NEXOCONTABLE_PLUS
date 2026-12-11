@@ -205,8 +205,11 @@ private fun CashAuditTab(
             bold = true,
           )
           Spacer(Modifier.height(4.dp))
-          AuditRow("Ventas Transferencia", Formatters.formatMoney(snapshot.transferSalesCents, sym), Color(0xFFBFDBFE))
-          AuditRow("Ventas Transfermóvil", Formatters.formatMoney(snapshot.transfermovilSalesCents, sym), Color(0xFFBFDBFE))
+          AuditRow(
+            "Ventas Transfermóvil",
+            Formatters.formatMoney(snapshot.transferSalesCents + snapshot.transfermovilSalesCents, sym),
+            Color(0xFFBFDBFE),
+          )
           AuditRow("Ventas Tarjeta / Otros", Formatters.formatMoney(snapshot.otherPaymentSalesCents, sym), Color(0xFFBFDBFE))
         }
       }

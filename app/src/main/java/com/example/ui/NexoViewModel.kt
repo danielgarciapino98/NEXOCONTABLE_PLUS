@@ -1863,6 +1863,7 @@ class NexoViewModel(
     productId: Long,
     quantity: Double,
     reason: String,
+    shiftId: Long? = null,
     onDone: () -> Unit = {},
   ) {
     val manager = syncManager ?: return
@@ -1871,8 +1872,9 @@ class NexoViewModel(
       return
     }
     if (_isBusy.value) return
-    val resolvedShiftId = manager.currentStoreShift.value?.takeIf { storeId == null || it.storeId == storeId }?.id
-      ?: manager.pendingClosings.value?.pending?.firstOrNull { storeId == null || it.storeId == storeId }?.id
+    val resolvedShiftId = shiftId
+      ?: manager.currentStoreShift.value?.takeIf { storeId == null || it.storeId == storeId }?.id
+      ?: manager.pendingClosings.value?.shifts?.firstOrNull { storeId == null || it.storeId == storeId }?.id
       ?: activeShift.value?.id
     viewModelScope.launch {
       _isBusy.value = true
@@ -2769,18 +2771,21 @@ class NexoViewModel(
             if (matched != null && matched.id > 0L) {
               saleItemIdsByPid[pid] = matched.id
             }
-            if (pid > 0L && line.quantity > 0.0) pid to line.quantity else null
+            if (pid > 0L && line.quantity > 0.0) Triple(pid, line.quantity, line.restockToSellable) else null
           }
           if (mappedItems.isEmpty()) {
             notify("Selecciona al menos un producto válido para devolver")
             return@launch
           }
-          syncManager.postSaleReturn(
+          val resolvedStoreId = syncManager.serverSales.value.firstOrNull { it.id == saleId }?.storeId
+            ?: appState.value.activeStore?.id
+            ?: appState.value.activeStoreId
+          syncManager.postSaleReturnWithRestock(
             saleId = saleId,
-            items = mappedItems,
+            itemsWithRestock = mappedItems,
             refundMethod = refundMethod.label,
             reason = reason,
-            restock = returnLines.any { it.restock },
+            storeId = resolvedStoreId,
             saleItemIdsByProductId = saleItemIdsByPid,
           ).onSuccess {
             val refreshed = syncManager.serverSales.value.firstOrNull { it.id == saleId }
@@ -3163,6 +3168,10 @@ class NexoViewModel(
   }
 
   fun openServerShift(registerId: Long, openingCashCents: Long, notes: String, onDone: () -> Unit) {
+    if (appState.value.isServerMode && !appState.value.isOwner) {
+      notify("Solo el dueño puede abrir el turno de la tienda.")
+      return
+    }
     if (_isBusy.value) return
     val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
     viewModelScope.launch {

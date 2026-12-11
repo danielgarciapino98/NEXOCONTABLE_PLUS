@@ -167,9 +167,35 @@ class NexoSyncManager(
   suspend fun onNetworkAvailable() {
     val cfg = serverPreferences.getConfig()
     if (!cfg.isAuthenticated || cfg.pendingInitialSetup) return
+    val hadPendingOps = serverPreferences.getPendingOperations().isNotEmpty()
+    delay(500L)
+    var lastFlushErr: Throwable? = null
+    for (attempt in 0..1) {
+      val flushRes = runCatching { flushPendingOperationsInternal(cfg) }
+      if (flushRes.isSuccess) {
+        lastFlushErr = null
+        break
+      }
+      lastFlushErr = flushRes.exceptionOrNull()
+      if (lastFlushErr is IOException && attempt == 0) {
+        _connectionStatus.value = ServerConnectionStatus.RECONNECTING
+        delay(2_000L)
+      } else {
+        break
+      }
+    }
+    if (lastFlushErr is IOException) {
+      _connectionStatus.value = ServerConnectionStatus.RECONNECTING
+      _lastSyncError.value = lastFlushErr.message
+      return
+    }
     runCatching {
-      flushPendingOperationsInternal(cfg)
-      pullIncrementalOrFull()
+      if (hadPendingOps) pullAll().getOrThrow() else pullIncrementalOrFull()
+    }.onFailure { err ->
+      if (err is IOException) {
+        _connectionStatus.value = ServerConnectionStatus.RECONNECTING
+      }
+      _lastSyncError.value = err.message
     }
   }
 
@@ -744,22 +770,7 @@ class NexoSyncManager(
           serverBaseUrl = cfg.serverBaseUrl,
         )
       }
-      if (delta.paymentAccounts.isNotEmpty()) {
-        repository.replaceSyncedPaymentAccounts(delta.paymentAccounts, cfg.serverBaseUrl)
-      } else {
-        apiClient.getPaymentAccounts(cfg.serverBaseUrl, cfg.authToken).onSuccess { accounts ->
-          if (accounts.isNotEmpty()) {
-            repository.replaceSyncedPaymentAccounts(accounts, cfg.serverBaseUrl)
-          } else {
-            val biz = apiClient.getBusinessConfig(cfg.serverBaseUrl, cfg.authToken).getOrNull()
-            if (biz != null && biz.paymentAccounts.isNotEmpty()) {
-              repository.replaceSyncedPaymentAccounts(biz.paymentAccounts, cfg.serverBaseUrl)
-            } else {
-              repository.replaceSyncedPaymentAccounts(emptyList(), cfg.serverBaseUrl)
-            }
-          }
-        }
-      }
+      syncPaymentAccountsFromServer(cfg, delta, null)
       if (delta.stores.isNotEmpty()) {
         syncStoresAndRegisters(delta.stores)
       }
@@ -868,6 +879,11 @@ class NexoSyncManager(
       serverPreferences.setLastSyncMs(delta.serverTime)
       _connectionStatus.value = ServerConnectionStatus.ONLINE
       _lastSyncError.value = null
+    }.onFailure { err ->
+      if (err is IOException) {
+        _connectionStatus.value = ServerConnectionStatus.RECONNECTING
+      }
+      _lastSyncError.value = err.message
     }
   }
 
@@ -1053,14 +1069,23 @@ class NexoSyncManager(
       }
     }
     pullAll()
+    val hasNewImage = imageBytes != null && imageBytes.isNotEmpty()
     val syncedImg = repository.productsFlow.first().firstOrNull { it.id == productId }?.imagePath
-      ?.takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
-    if (imageBytes != null && imageBytes.isNotEmpty() && uploadedResolvedUrl == null && syncedImg == null && uploadErr != null) {
-      throw IllegalStateException("Producto creado, pero falló subir su foto al servidor: ${uploadErr?.message ?: "error"}")
+      ?.takeIf {
+        it.startsWith("http://", ignoreCase = true) ||
+          it.startsWith("https://", ignoreCase = true) ||
+          it.startsWith("data:", ignoreCase = true)
+      }
+    if (hasNewImage && uploadedResolvedUrl == null && syncedImg == null) {
+      if (uploadErr != null) {
+        throw IllegalStateException("Producto creado, pero falló subir su foto al servidor: ${uploadErr?.message ?: "error"}")
+      } else {
+        throw IllegalStateException("Producto creado, pero el servidor no guardó una imagen visible para los vendedores.")
+      }
     }
-    val fallbackImg = uploadedResolvedUrl ?: syncedImg ?: localImagePath
-    if (!fallbackImg.isNullOrBlank()) {
-      repository.updateProductImagePath(productId, fallbackImg, clear = false)
+    val resolvedImg = uploadedResolvedUrl ?: syncedImg ?: if (!hasNewImage) localImagePath else null
+    if (!resolvedImg.isNullOrBlank()) {
+      repository.updateProductImagePath(productId, resolvedImg, clear = false)
     }
     productId
   }
@@ -1098,20 +1123,20 @@ class NexoSyncManager(
     ).getOrThrow()
     var uploadedResolvedUrl: String? = null
     var uploadErr: Throwable? = null
+    val hasNewImage = imageBytes != null && imageBytes.isNotEmpty()
     if (removeImage) {
       apiClient.deleteProductImage(cfg.serverBaseUrl, cfg.authToken, productId)
       repository.updateProductImagePath(productId, null, clear = true)
-    } else if (imageBytes != null && imageBytes.isNotEmpty()) {
-      apiClient.uploadProductImage(cfg.serverBaseUrl, cfg.authToken, productId, imageBytes, imageBase64)
+    } else if (hasNewImage) {
+      apiClient.uploadProductImage(cfg.serverBaseUrl, cfg.authToken, productId, imageBytes!!, imageBase64)
         .onSuccess { rawUrl ->
           uploadedResolvedUrl = ServerJsonParser.resolveMediaUrl(cfg.serverBaseUrl, rawUrl)
         }
         .onFailure { err ->
           uploadErr = err
         }
-      val immediatePath = uploadedResolvedUrl ?: localImagePath
-      if (!immediatePath.isNullOrBlank()) {
-        repository.updateProductImagePath(productId, immediatePath, clear = false)
+      if (!uploadedResolvedUrl.isNullOrBlank()) {
+        repository.updateProductImagePath(productId, uploadedResolvedUrl, clear = false)
       }
     } else if (!localImagePath.isNullOrBlank()) {
       repository.updateProductImagePath(productId, localImagePath, clear = false)
@@ -1121,13 +1146,21 @@ class NexoSyncManager(
       repository.updateProductImagePath(productId, null, clear = true)
     } else {
       val syncedImg = repository.productsFlow.first().firstOrNull { it.id == productId }?.imagePath
-        ?.takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
-      if (imageBytes != null && imageBytes.isNotEmpty() && uploadedResolvedUrl == null && syncedImg == null && uploadErr != null) {
-        throw IllegalStateException("Cambios guardados, pero falló subir la foto al servidor: ${uploadErr?.message ?: "error"}")
+        ?.takeIf {
+          it.startsWith("http://", ignoreCase = true) ||
+            it.startsWith("https://", ignoreCase = true) ||
+            it.startsWith("data:", ignoreCase = true)
+        }
+      if (hasNewImage && uploadedResolvedUrl == null && syncedImg == null) {
+        if (uploadErr != null) {
+          throw IllegalStateException("Cambios guardados, pero falló subir la foto al servidor: ${uploadErr?.message ?: "error"}")
+        } else {
+          throw IllegalStateException("Cambios guardados, pero el servidor no devolvió ni guardó la foto para los vendedores.")
+        }
       }
-      val fallbackImg = uploadedResolvedUrl ?: syncedImg ?: localImagePath
-      if (!fallbackImg.isNullOrBlank()) {
-        repository.updateProductImagePath(productId, fallbackImg, clear = false)
+      val resolvedImg = uploadedResolvedUrl ?: syncedImg ?: if (!hasNewImage) localImagePath else null
+      if (!resolvedImg.isNullOrBlank()) {
+        repository.updateProductImagePath(productId, resolvedImg, clear = false)
       }
     }
   }
@@ -1247,18 +1280,27 @@ class NexoSyncManager(
     remoteBiz: ServerBusinessConfigDto?,
   ) {
     val directRes = apiClient.getPaymentAccounts(cfg.serverBaseUrl, cfg.authToken)
+    val deltaAccounts = delta?.paymentAccounts.orEmpty()
+    val bizConfig = remoteBiz ?: if (directRes.isSuccess && directRes.getOrNull().isNullOrEmpty() && deltaAccounts.isEmpty()) {
+      apiClient.getBusinessConfig(cfg.serverBaseUrl, cfg.authToken).getOrNull()
+    } else {
+      null
+    }
+    val bizAccounts = bizConfig?.paymentAccounts.orEmpty()
+    val existingCount = repository.paymentAccountsFlow.first().size
     val remoteList = when {
       directRes.isSuccess -> {
         val list = directRes.getOrNull().orEmpty()
         when {
           list.isNotEmpty() -> list
-          delta != null && delta.paymentAccounts.isNotEmpty() -> delta.paymentAccounts
-          remoteBiz != null && remoteBiz.paymentAccounts.isNotEmpty() -> remoteBiz.paymentAccounts
-          else -> list
+          deltaAccounts.isNotEmpty() -> deltaAccounts
+          bizAccounts.isNotEmpty() -> bizAccounts
+          cfg.userRole == "OWNER" || bizConfig != null || existingCount == 0 -> list
+          else -> null
         }
       }
-      delta != null && delta.paymentAccounts.isNotEmpty() -> delta.paymentAccounts
-      remoteBiz != null && remoteBiz.paymentAccounts.isNotEmpty() -> remoteBiz.paymentAccounts
+      deltaAccounts.isNotEmpty() -> deltaAccounts
+      bizAccounts.isNotEmpty() -> bizAccounts
       else -> null
     }
     if (remoteList != null) {
@@ -1684,9 +1726,12 @@ class NexoSyncManager(
   ): Result<Pair<ServerSaleCreateResponse?, Boolean>> = runCatching {
     val cfg = serverPreferences.getConfig()
     val targetStoreId = storeId ?: cfg.activeStoreId ?: cfg.assignedStoreIds.firstOrNull()
+    val nowMs = System.currentTimeMillis()
     val opId = UUID.randomUUID().toString()
     val payload = JSONObject().apply {
       put("client_operation_id", opId)
+      put("operation_id", opId)
+      put("client_timestamp", nowMs)
       if (targetStoreId != null && targetStoreId > 0L) put("store_id", targetStoreId)
       put("customer_name", customerName.trim())
       put("payment_method", paymentMethod.label)
@@ -1729,7 +1774,7 @@ class NexoSyncManager(
             operationId = opId,
             operationType = "SALE",
             payloadJson = payload,
-            createdAt = System.currentTimeMillis(),
+            createdAt = nowMs,
           )
         )
         val next = _myAssignedStock.value.toMutableMap()
@@ -1737,6 +1782,15 @@ class NexoSyncManager(
           next[line.productId] = ((next[line.productId] ?: 0.0) - line.quantity).coerceAtLeast(0.0)
         }
         _myAssignedStock.value = next
+        if (targetStoreId != null && targetStoreId > 0L) {
+          val allStoresInv = _storeInventoryByStoreId.value.toMutableMap()
+          val stMap = (allStoresInv[targetStoreId] ?: emptyMap()).toMutableMap()
+          lines.forEach { line ->
+            stMap[line.productId] = ((stMap[line.productId] ?: next[line.productId] ?: 0.0) - line.quantity).coerceAtLeast(0.0)
+          }
+          allStoresInv[targetStoreId] = stMap
+          _storeInventoryByStoreId.value = allStoresInv
+        }
         _connectionStatus.value = ServerConnectionStatus.RECONNECTING
         null to true
       } else {
@@ -1752,18 +1806,34 @@ class NexoSyncManager(
     reason: String,
     restock: Boolean = true,
     saleItemIdsByProductId: Map<Long, Long> = emptyMap(),
+  ): Result<Unit> = postSaleReturnWithRestock(
+    saleId = saleId,
+    itemsWithRestock = items.map { (pid, qty) -> Triple(pid, qty, restock) },
+    refundMethod = refundMethod,
+    reason = reason,
+    storeId = null,
+    saleItemIdsByProductId = saleItemIdsByProductId,
+  )
+
+  suspend fun postSaleReturnWithRestock(
+    saleId: Long,
+    itemsWithRestock: List<Triple<Long, Double, Boolean>>,
+    refundMethod: String,
+    reason: String,
+    storeId: Long? = null,
+    saleItemIdsByProductId: Map<Long, Long> = emptyMap(),
   ): Result<Unit> = runCatching {
     val cfg = serverPreferences.getConfig()
     val opId = UUID.randomUUID().toString()
-    apiClient.postSaleReturn(
+    apiClient.postSaleReturnWithRestock(
       baseUrl = cfg.serverBaseUrl,
       token = cfg.authToken,
       saleId = saleId,
       operationId = opId,
-      items = items,
+      itemsWithRestock = itemsWithRestock,
       refundMethod = refundMethod,
       reason = reason,
-      restock = restock,
+      storeId = storeId,
       saleItemIdsByProductId = saleItemIdsByProductId,
     ).getOrThrow()
     pullAll()

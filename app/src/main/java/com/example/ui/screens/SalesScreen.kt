@@ -392,8 +392,8 @@ fun SalesScreen(
                     ) {
                       Text(
                         text = "Abrir turno en ${targetStore.name}",
-                        fontSize = 12.sp,
-                        lineHeight = 15.sp,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
                         maxLines = 2,
                         textAlign = TextAlign.Center,
                       )
@@ -419,12 +419,12 @@ fun SalesScreen(
                 OutlinedButton(
                   onClick = { showPartialCutDialog = true },
                   shape = RoundedCornerShape(12.dp),
-                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                   modifier = Modifier.heightIn(min = 48.dp).testTag("sales_partial_cut_button"),
                 ) {
                   Icon(Icons.Outlined.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
                   Spacer(Modifier.width(6.dp))
-                  Text("Corte rápido (%)", fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                  Text("Corte rápido (%)", fontSize = 11.sp, lineHeight = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                 }
               }
             }
@@ -534,7 +534,7 @@ fun SalesScreen(
                   ) {
                     Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Agregar", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Agregar", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                   }
                 }
               }
@@ -589,12 +589,12 @@ fun SalesScreen(
                 onClick = { showCheckoutDialog = true },
                 enabled = canWrite && !isBusy && isStoreShiftOpen,
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 modifier = Modifier.heightIn(min = 48.dp).testTag("pos_checkout_button"),
               ) {
                 Icon(Icons.Outlined.PointOfSale, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Cobrar", fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Cobrar", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
               }
             }
           }
@@ -934,10 +934,19 @@ fun SalesScreen(
   }
 
   returnDialogTarget?.let { target ->
+    val saleStoreId = target.sale.id.let { sid ->
+      state.serverSales.firstOrNull { it.id == sid }?.storeId
+    } ?: state.activeStore?.id
+    val targetStoreShiftOpen = !state.isServerMode ||
+      isStoreShiftOpen ||
+      (saleStoreId != null && state.stores.any {
+        it.id == saleStoreId && it.openShiftStatus?.uppercase() in setOf("OPEN", "CLOSING_GRACE")
+      }) ||
+      state.isOwner
     SaleReturnDialog(
       saleWithItems = target,
       currencySymbol = sym,
-      isShiftOpen = isStoreShiftOpen,
+      isShiftOpen = targetStoreShiftOpen,
       shiftCashAvailableCents = shiftCashAvailableCents,
       shiftTransferAvailableCents = shiftTransferAvailableCents,
       isBusy = isBusy,

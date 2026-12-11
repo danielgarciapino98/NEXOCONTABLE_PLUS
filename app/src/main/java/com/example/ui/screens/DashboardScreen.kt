@@ -98,7 +98,6 @@ import com.example.data.local.PaymentMethod
 import com.example.data.local.WorkShiftEntity
 import com.example.data.remote.ServerAssignmentDto
 import com.example.data.remote.ServerConnectionStatus
-import com.example.data.remote.ServerGlobalCycleSummaryDto
 import com.example.ui.AuthGateState
 import com.example.ui.NexoAppState
 import com.example.ui.NexoViewModel
@@ -155,20 +154,11 @@ fun DashboardScreen(
   onOpenServerShift: (registerId: Long, openingCashCents: Long, notes: String, onDone: () -> Unit) -> Unit = { _, cash, n, cb ->
     onOpenShift(cash, n, cb)
   },
-  onOpenGlobalCycle: (notes: String, onDone: () -> Unit) -> Unit = { _, cb -> cb() },
-  onCloseGlobalCycle: (cycleId: Long, notes: String, onDone: () -> Unit) -> Unit = { _, _, cb -> cb() },
-  onPostGlobalClose: (countedByRegister: Map<Long, Long>, treasuryCountedCents: Long, notes: String, onDone: () -> Unit) -> Unit = { _, _, _, cb -> cb() },
-  onCreateCashRegister: (name: String, location: String, openingFloatCents: Long, onDone: () -> Unit) -> Unit = { _, _, _, cb -> cb() },
-  onAuthorizeUserOnRegister: (registerId: Long, userId: Long, onDone: () -> Unit) -> Unit = { _, _, cb -> cb() },
   printerPaperWidthMm: Int = 58,
   onPrintTransferTicket: (ServerAssignmentDto) -> Unit = {},
   onSaveTransferPdf: (Context, Uri, ServerAssignmentDto) -> Unit = { _, _, _ -> },
   onShareTransferPdf: (ServerAssignmentDto) -> Unit = {},
   onPrintTransferPdf: (Context, ServerAssignmentDto) -> Unit = { _, _ -> },
-  onPrintCycleSummaryTicket: (ServerGlobalCycleSummaryDto) -> Unit = {},
-  onSaveCycleSummaryPdf: (Context, Uri, ServerGlobalCycleSummaryDto) -> Unit = { _, _, _ -> },
-  onShareCycleSummaryPdf: (ServerGlobalCycleSummaryDto) -> Unit = {},
-  onPrintCycleSummaryPdf: (Context, ServerGlobalCycleSummaryDto) -> Unit = { _, _ -> },
   onMessage: (String) -> Unit = {},
 ) {
   val nexo = LocalNexoColors.current
@@ -186,7 +176,6 @@ fun DashboardScreen(
   }
   var showOpenShift by remember { mutableStateOf(false) }
   var showAlertsDialog by remember { mutableStateOf(false) }
-  var showCycleSummaryDialog by remember { mutableStateOf<ServerGlobalCycleSummaryDto?>(null) }
   var ownerScopeStoreId by remember(state.isServerMode, state.isOwner, state.stores) {
     mutableStateOf<Long?>(null)
   }
@@ -677,6 +666,7 @@ fun DashboardScreen(
               Spacer(Modifier.width(8.dp))
               Text(
                 text = if (state.isSyncing) "Actualizando..." else "Actualizar ahora",
+                fontSize = 12.sp,
                 maxLines = 2,
                 textAlign = TextAlign.Center,
               )
@@ -749,7 +739,8 @@ fun DashboardScreen(
                 ) {
                   Text(
                     text = "Cerrar turno de tienda",
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
+                    lineHeight = 14.sp,
                     maxLines = 2,
                     textAlign = TextAlign.Center,
                   )
@@ -769,14 +760,14 @@ fun DashboardScreen(
                 Button(
                   onClick = onCloseShiftRequested,
                   shape = RoundedCornerShape(12.dp),
-                  contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                   modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("dashboard_close_shift_button"),
                 ) {
-                  Text("Cerrar turno", fontSize = 13.sp, maxLines = 2, textAlign = TextAlign.Center)
+                  Text("Cerrar turno", fontSize = 12.sp, maxLines = 2, textAlign = TextAlign.Center)
                 }
               }
             } else {
-              val canOpenHere = if (state.isServerMode) (state.isOwner || state.canOperateCash) && state.stores.any { it.isActive } else true
+              val canOpenHere = if (state.isServerMode) state.isOwner && state.stores.any { it.isActive } else true
               Text(
                 text = when {
                   state.isServerMode && canOpenHere -> "Abre el turno de una tienda para comenzar a vender o cobrar."
@@ -797,13 +788,13 @@ fun DashboardScreen(
                   Button(
                     onClick = { showOpenShift = true },
                     shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    modifier = Modifier.weight(1f).widthIn(min = 132.dp).heightIn(min = 48.dp).testTag("dashboard_open_shift_button"),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f).widthIn(min = 120.dp).heightIn(min = 48.dp).testTag("dashboard_open_shift_button"),
                   ) {
                     Text(
                       text = if (state.isServerMode) "Abrir turno tienda" else "Abrir turno",
-                      fontSize = 12.sp,
-                      lineHeight = 15.sp,
+                      fontSize = 11.sp,
+                      lineHeight = 14.sp,
                       maxLines = 2,
                       textAlign = TextAlign.Center,
                     )
@@ -812,22 +803,22 @@ fun DashboardScreen(
                   OutlinedButton(
                     onClick = onSyncNow,
                     shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    modifier = Modifier.weight(1f).widthIn(min = 132.dp).heightIn(min = 48.dp).testTag("dashboard_refresh_shift_button"),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f).widthIn(min = 120.dp).heightIn(min = 48.dp).testTag("dashboard_refresh_shift_button"),
                   ) {
                     Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Actualizar", fontSize = 12.sp, maxLines = 1, textAlign = TextAlign.Center)
+                    Text("Actualizar", fontSize = 11.sp, maxLines = 1, textAlign = TextAlign.Center)
                   }
                 }
                 if (hasClosedHistory) {
                   OutlinedButton(
                     onClick = onCloseShiftRequested,
                     shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    modifier = Modifier.weight(1f).widthIn(min = 132.dp).heightIn(min = 48.dp).testTag("dashboard_shift_history_button"),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f).widthIn(min = 120.dp).heightIn(min = 48.dp).testTag("dashboard_shift_history_button"),
                   ) {
-                    Text("Historial", fontSize = 12.sp, maxLines = 2, textAlign = TextAlign.Center)
+                    Text("Historial", fontSize = 11.sp, maxLines = 2, textAlign = TextAlign.Center)
                   }
                 }
               }
@@ -955,13 +946,13 @@ fun DashboardScreen(
                     }
                   },
                   shape = RoundedCornerShape(12.dp),
-                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                  modifier = Modifier.weight(1f).widthIn(min = 104.dp).heightIn(min = 48.dp).testTag("dashboard_open_all_stores_button"),
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                  modifier = Modifier.weight(1f).widthIn(min = 96.dp).heightIn(min = 48.dp).testTag("dashboard_open_all_stores_button"),
                 ) {
                   Text(
                     text = if (closedStores.size == 1) "Abrir tienda" else "Abrir todas",
-                    fontSize = 12.sp,
-                    lineHeight = 15.sp,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
                     maxLines = 2,
                     textAlign = TextAlign.Center,
                   )
@@ -970,13 +961,13 @@ fun DashboardScreen(
               OutlinedButton(
                 onClick = onCloseShiftRequested,
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f).widthIn(min = 104.dp).heightIn(min = 48.dp).testTag("dashboard_pending_counts_button"),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).widthIn(min = 96.dp).heightIn(min = 48.dp).testTag("dashboard_pending_counts_button"),
               ) {
                 Text(
                   text = "Conteos ($pendingCount)",
-                  fontSize = 12.sp,
-                  lineHeight = 15.sp,
+                  fontSize = 11.sp,
+                  lineHeight = 14.sp,
                   maxLines = 2,
                   textAlign = TextAlign.Center,
                 )
@@ -984,29 +975,13 @@ fun DashboardScreen(
               OutlinedButton(
                 onClick = onNavigateToStoresSettings,
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f).widthIn(min = 90.dp).heightIn(min = 48.dp).testTag("dashboard_manage_stores_button"),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).widthIn(min = 84.dp).heightIn(min = 48.dp).testTag("dashboard_manage_stores_button"),
               ) {
                 Text(
                   text = "Tiendas",
-                  fontSize = 12.sp,
-                  lineHeight = 15.sp,
-                  maxLines = 2,
-                  textAlign = TextAlign.Center,
-                )
-              }
-            }
-            state.lastClosedCycleSummary?.let { summary ->
-              OutlinedButton(
-                onClick = { showCycleSummaryDialog = summary },
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("dashboard_last_cycle_summary_button"),
-              ) {
-                Text(
-                  text = "Ver último cuadre consolidado",
-                  fontSize = 12.sp,
-                  lineHeight = 15.sp,
+                  fontSize = 11.sp,
+                  lineHeight = 14.sp,
                   maxLines = 2,
                   textAlign = TextAlign.Center,
                 )
@@ -1044,7 +1019,7 @@ fun DashboardScreen(
               text = if (pendingList.isEmpty()) {
                 "No hay tiendas abiertas o esperando conteo en este momento."
               } else {
-                "Hay ${pendingList.size} tienda(s) activas/pendientes en el turno global. Verifica efectivo, transferencias y mercancía física."
+                "Hay ${pendingList.size} tienda(s) activas o esperando conteo. Verifica efectivo, transferencias y mercancía física."
               },
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1052,9 +1027,10 @@ fun DashboardScreen(
             Button(
               onClick = onCloseShiftRequested,
               shape = RoundedCornerShape(12.dp),
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
               modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("accountant_go_counts_button"),
             ) {
-              Text("Ir a Conteos")
+              Text("Ir a Conteos", fontSize = 12.sp, maxLines = 1)
             }
           }
         }
@@ -1084,8 +1060,10 @@ fun DashboardScreen(
                   "${state.currentStoreShift.salesCount} ventas registradas en ${state.currentStoreShift.storeName}."
                 } else if (!state.isServerMode && activeShift != null) {
                   "$shiftSalesCount ventas y $shiftExpensesCount gastos registrados en el turno actual."
+                } else if (state.isServerMode) {
+                  "Espera a que el dueño abra el turno de tu tienda para comenzar a vender o registrar gastos."
                 } else {
-                  "Abre el turno de tu tienda arriba para comenzar a vender o registrar gastos."
+                  "Abre un turno arriba para comenzar a vender o registrar gastos."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1618,120 +1596,6 @@ fun DashboardScreen(
         ) { Text("Abrir turno") }
       },
       dismissButton = { TextButton(onClick = { showOpenShift = false }) { Text("Cancelar") } },
-    )
-  }
-
-  showCycleSummaryDialog?.let { summary ->
-    val bluetoothPrint = rememberBluetoothPrintController { permanentlyDenied ->
-      onMessage(
-        if (permanentlyDenied) {
-          "Permiso de Bluetooth desactivado. Actívalo en Ajustes -> Aplicaciones para imprimir."
-        } else {
-          "Permiso de Bluetooth requerido para imprimir el ticket."
-        }
-      )
-    }
-    val saveCyclePdfLauncher = rememberLauncherForActivityResult(
-      contract = ActivityResultContracts.CreateDocument("application/pdf"),
-    ) { uri ->
-      if (uri != null) {
-        onSaveCycleSummaryPdf(context, uri, summary)
-      }
-    }
-    AlertDialog(
-      onDismissRequest = { showCycleSummaryDialog = null },
-      title = { Text("Cuadre Global #${summary.cycleId}") },
-      text = {
-        Column(
-          modifier = Modifier.verticalScroll(rememberScrollState()),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Text("Ventas totales: ${Formatters.formatMoney(summary.totalSalesCents, sym)}", fontWeight = FontWeight.Bold)
-          Text(
-            text = "Efectivo esperado: ${Formatters.formatMoney(summary.totalCashExpectedCents, sym)} • Contado: ${Formatters.formatMoney(summary.totalCashCountedCents, sym)}",
-            style = MaterialTheme.typography.bodySmall,
-          )
-          Text(
-            text = "Diferencia efectivo: ${Formatters.formatMoney(summary.totalCashDifferenceCents, sym, includeSign = true)}",
-            style = MaterialTheme.typography.bodySmall,
-            color = if (summary.totalCashDifferenceCents < 0L) nexo.loss else nexo.profit,
-            fontWeight = FontWeight.SemiBold,
-          )
-          Text(
-            text = "Gastos tiendas: ${Formatters.formatMoney(summary.totalStoreExpensesCents, sym)} • Generales: ${Formatters.formatMoney(summary.totalGeneralExpensesCents, sym)}",
-            style = MaterialTheme.typography.bodySmall,
-          )
-          if (summary.totalShrinkageCents > 0L) {
-            Text("Mermas: ${Formatters.formatMoney(summary.totalShrinkageCents, sym)}", style = MaterialTheme.typography.bodySmall)
-          }
-          Text(
-            text = "Utilidad neta: ${Formatters.formatMoney(summary.totalNetProfitCents, sym)}",
-            style = MaterialTheme.typography.titleSmall,
-            color = if (summary.totalNetProfitCents < 0L) nexo.loss else nexo.profit,
-            fontWeight = FontWeight.Bold,
-          )
-          if (summary.stores.isNotEmpty()) {
-            HorizontalDivider()
-            Text("Desglose por tienda:", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-            summary.stores.forEach { st ->
-              Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
-              ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                  Text("${st.storeName} (${ServerUiLabels.shiftStatusSpanish(st.status)})", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                  Text("Ventas: ${Formatters.formatMoney(st.salesTotalCents, sym)} • Neto: ${Formatters.formatMoney(st.netProfitCents, sym)}", style = MaterialTheme.typography.bodySmall)
-                  if (st.cashDifferenceCents != 0L || st.inventoryDifferenceCents != 0L) {
-                    Text(
-                      text = "Dif. ef.: ${Formatters.formatMoney(st.cashDifferenceCents, sym, includeSign = true)} • Dif. inv.: ${Formatters.formatMoney(st.inventoryDifferenceCents, sym, includeSign = true)}",
-                      style = MaterialTheme.typography.labelSmall,
-                      color = nexo.loss,
-                    )
-                  }
-                }
-              }
-            }
-          }
-          HorizontalDivider()
-          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-              onClick = { bluetoothPrint.requestOrRun { onPrintCycleSummaryTicket(summary) } },
-              enabled = !state.isSyncing,
-              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("cycle_summary_print_ticket"),
-            ) {
-              Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(Modifier.width(8.dp))
-              Text("Imprimir ticket ($printerPaperWidthMm mm)")
-            }
-            OutlinedButton(
-              onClick = { saveCyclePdfLauncher.launch("cuadre_global_${summary.cycleId}.pdf") },
-              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("cycle_summary_save_pdf"),
-            ) {
-              Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(Modifier.width(8.dp))
-              Text("Guardar PDF")
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              OutlinedButton(
-                onClick = { onShareCycleSummaryPdf(summary) },
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cycle_summary_share_pdf"),
-              ) {
-                Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Compartir", maxLines = 1)
-              }
-              OutlinedButton(
-                onClick = { onPrintCycleSummaryPdf(context, summary) },
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cycle_summary_print_pdf"),
-              ) {
-                Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("PDF sistema", maxLines = 1)
-              }
-            }
-          }
-        }
-      },
-      confirmButton = { TextButton(onClick = { showCycleSummaryDialog = null }) { Text("Cerrar") } },
     )
   }
 

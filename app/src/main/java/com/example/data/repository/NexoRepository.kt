@@ -1488,8 +1488,12 @@ class NexoRepository(
     clientOperationId: String = UUID.randomUUID().toString(),
   ): Result<Long> = runCatching {
     requireCatalogOrWarehouseCaller(performedBy)
-    if (paymentMethod != PaymentMethod.CASH && paymentMethod != PaymentMethod.TRANSFER && paymentMethod != PaymentMethod.OWNER) {
-      throw BusinessRuleException("Las entradas de inventario solo permiten Efectivo, Transferencia o Capital+.")
+    if (paymentMethod != PaymentMethod.CASH &&
+      paymentMethod != PaymentMethod.TRANSFER &&
+      paymentMethod != PaymentMethod.TRANSFERMOVIL &&
+      paymentMethod != PaymentMethod.OWNER
+    ) {
+      throw BusinessRuleException("Las entradas de inventario solo permiten Efectivo, Transfermóvil o Capital+.")
     }
     val cleanSupplier = supplierName.trim()
     if (cleanSupplier.isEmpty()) throw BusinessRuleException("Ingresa el nombre del proveedor.")
@@ -1644,8 +1648,12 @@ class NexoRepository(
   suspend fun markPurchaseAsPaid(purchaseId: Long, paymentMethod: PaymentMethod, performedBy: String): Result<Unit> = runCatching {
     requireAdminCaller(performedBy)
     ensureShiftOpen()
-    if (paymentMethod != PaymentMethod.CASH && paymentMethod != PaymentMethod.TRANSFER && paymentMethod != PaymentMethod.OWNER) {
-      throw BusinessRuleException("Las entradas solo permiten Efectivo, Transferencia o Aporte del dueño.")
+    if (paymentMethod != PaymentMethod.CASH &&
+      paymentMethod != PaymentMethod.TRANSFER &&
+      paymentMethod != PaymentMethod.TRANSFERMOVIL &&
+      paymentMethod != PaymentMethod.OWNER
+    ) {
+      throw BusinessRuleException("Las entradas solo permiten Efectivo, Transfermóvil o Aporte del dueño.")
     }
     val now = System.currentTimeMillis()
     db.withTransaction {
@@ -1682,8 +1690,11 @@ class NexoRepository(
     clientOperationId: String = UUID.randomUUID().toString(),
   ): Result<Long> = runCatching {
     ensureShiftOpen()
-    if (paymentMethod != PaymentMethod.CASH && paymentMethod != PaymentMethod.TRANSFER) {
-      throw BusinessRuleException("Los gastos solo pueden pagarse en efectivo o transferencia.")
+    if (paymentMethod != PaymentMethod.CASH &&
+      paymentMethod != PaymentMethod.TRANSFER &&
+      paymentMethod != PaymentMethod.TRANSFERMOVIL
+    ) {
+      throw BusinessRuleException("Los gastos solo pueden pagarse en efectivo o Transfermóvil.")
     }
     val cleanConcept = concept.trim()
     if (cleanConcept.isEmpty()) throw BusinessRuleException("Ingresa el concepto del gasto.")
@@ -1765,8 +1776,11 @@ class NexoRepository(
     notes: String,
     callerUsername: String,
   ): Result<ExpenseEntity> = runCatching {
-    if (paymentMethod != PaymentMethod.CASH && paymentMethod != PaymentMethod.TRANSFER) {
-      throw BusinessRuleException("Los gastos solo pueden pagarse en efectivo o transferencia.")
+    if (paymentMethod != PaymentMethod.CASH &&
+      paymentMethod != PaymentMethod.TRANSFER &&
+      paymentMethod != PaymentMethod.TRANSFERMOVIL
+    ) {
+      throw BusinessRuleException("Los gastos solo pueden pagarse en efectivo o Transfermóvil.")
     }
     val cleanConcept = concept.trim()
     if (cleanConcept.isEmpty()) throw BusinessRuleException("Ingresa el concepto del gasto.")

@@ -606,8 +606,8 @@ fun InventoryScreen(
                       Spacer(Modifier.width(6.dp))
                       Text(
                         text = "Transferir mercancía",
-                        fontSize = 13.sp,
-                        lineHeight = 16.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 14.sp,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center,
@@ -624,7 +624,7 @@ fun InventoryScreen(
               onClick = { showAvailableExportDialog = true },
               enabled = state.config != null && availableStockCount > 0,
               shape = RoundedCornerShape(12.dp),
-              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
               modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
@@ -634,6 +634,8 @@ fun InventoryScreen(
               Spacer(Modifier.width(8.dp))
               Text(
                 text = "Exportar / imprimir disponible ($availableStockCount)",
+                fontSize = 12.sp,
+                lineHeight = 14.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
@@ -782,10 +784,18 @@ fun InventoryScreen(
                     if (product.isActive && canWrite) {
                       Spacer(Modifier.width(4.dp))
                       IconButton(
-                        onClick = { menuProduct = product },
+                        onClick = {
+                          if (state.isServerMode) {
+                            showCreateDialog = false
+                            prefillCodeForNew = ""
+                            editingProduct = product
+                          } else {
+                            menuProduct = product
+                          }
+                        },
                         modifier = Modifier.size(48.dp).testTag("edit_product_${product.id}"),
                       ) {
-                        Icon(Icons.Outlined.Edit, contentDescription = "Opciones de ${product.name}", tint = nexo.mediumBlue)
+                        Icon(Icons.Outlined.Edit, contentDescription = "Editar ${product.name}", tint = nexo.mediumBlue)
                       }
                     }
                     if (!product.isActive && canWrite) {
@@ -823,7 +833,13 @@ fun InventoryScreen(
               ) {
                 Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Nueva transferencia de mercancía")
+                Text(
+                  text = "Nueva transferencia de mercancía",
+                  fontSize = 12.sp,
+                  lineHeight = 14.sp,
+                  maxLines = 2,
+                  textAlign = TextAlign.Center,
+                )
               }
             }
           }
@@ -985,6 +1001,14 @@ fun InventoryScreen(
       activeProductsCount = state.products.size,
       serverBaseUrl = state.serverBaseUrl,
       authToken = state.authToken,
+      canRecordShrinkage = state.isServerMode && state.canRecordShrinkage && editingProduct != null,
+      onRequestShrinkage = editingProduct?.let { prod ->
+        {
+          editingProduct = null
+          preselectedShrinkageProduct = prod
+          showShrinkageDialog = true
+        }
+      },
       onCreateTempCameraUri = onCreateTempCameraUri,
       onSaveProductImageUri = onSaveProductImageUri,
       onSaveProductImageFile = onSaveProductImageFile,
@@ -1169,19 +1193,11 @@ fun InventoryScreen(
                 menuProduct = null
               }, modifier = Modifier.fillMaxWidth()) { Text("Editar producto") }
             }
-            if (state.isServerMode) {
-              if (state.canRecordShrinkage) {
-                Button(onClick = {
-                  preselectedShrinkageProduct = p
-                  showShrinkageDialog = true
-                  menuProduct = null
-                }, modifier = Modifier.fillMaxWidth()) { Text("Registrar merma") }
-              }
-            } else {
+            if (!state.isServerMode) {
               Button(onClick = {
                 movementTargetProduct = p
                 menuProduct = null
-              }, modifier = Modifier.fillMaxWidth()) { Text("Movimientos") }
+              }, modifier = Modifier.fillMaxWidth()) { Text("Movimientos", fontSize = 12.sp) }
               Button(onClick = {
                 adjustTargetProduct = p
                 menuProduct = null

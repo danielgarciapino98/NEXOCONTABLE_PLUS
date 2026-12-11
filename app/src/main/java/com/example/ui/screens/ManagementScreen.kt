@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Storefront
@@ -174,6 +175,7 @@ fun ManagementScreen(
   onSyncNow: () -> Unit = {},
   onDisconnectServer: () -> Unit = {},
   onCheckAppUpdates: () -> Unit = {},
+  onOpenPaymentAccounts: () -> Unit = {},
   onSetUserActive: (userId: Long, active: Boolean) -> Unit = { _, _ -> },
   onResetUserPassword: (userId: Long, newPassword: String, onDone: () -> Unit) -> Unit = { _, _, cb -> cb() },
   onMessage: (String) -> Unit = {},
@@ -235,6 +237,7 @@ fun ManagementScreen(
         onSyncNow = onSyncNow,
         onDisconnectServer = onDisconnectServer,
         onCheckAppUpdates = onCheckAppUpdates,
+        onOpenPaymentAccounts = onOpenPaymentAccounts,
         onMessage = onMessage,
         onLogout = onLogout,
       )
@@ -276,6 +279,7 @@ private fun SettingsTab(
   onSyncNow: () -> Unit,
   onDisconnectServer: () -> Unit,
   onCheckAppUpdates: () -> Unit,
+  onOpenPaymentAccounts: () -> Unit,
   onMessage: (String) -> Unit,
   onLogout: () -> Unit,
 ) {
@@ -497,8 +501,8 @@ private fun SettingsTab(
                 Spacer(Modifier.width(6.dp))
                 Text(
                   text = if (state.isSyncing) "Actualizando..." else "Actualizar ahora",
-                  fontSize = 12.sp,
-                  lineHeight = 15.sp,
+                  fontSize = 11.sp,
+                  lineHeight = 14.sp,
                   maxLines = 2,
                   textAlign = TextAlign.Center,
                 )
@@ -512,7 +516,7 @@ private fun SettingsTab(
               ) {
                 Icon(Icons.Outlined.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp), tint = nexo.loss)
                 Spacer(Modifier.width(6.dp))
-                Text("Cambiar servidor", color = nexo.loss, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 2, textAlign = TextAlign.Center)
+                Text("Cambiar servidor", color = nexo.loss, fontSize = 11.sp, lineHeight = 14.sp, maxLines = 2, textAlign = TextAlign.Center)
               }
             }
           }
@@ -594,6 +598,42 @@ private fun SettingsTab(
                   }
                 }
               }
+            }
+          }
+        }
+      }
+    }
+
+    if (!state.isServerMode || state.isOwner || state.canReadAllReports) {
+      item {
+        Card(
+          shape = MaterialTheme.shapes.medium,
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          border = BorderStroke(1.dp, nexo.cardBorder),
+        ) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(Icons.Outlined.QrCode2, contentDescription = null, tint = nexo.mediumBlue)
+              Spacer(Modifier.width(8.dp))
+              Text("Tarjetas y QR (Transfermóvil)", style = MaterialTheme.typography.titleMedium)
+            }
+            Text(
+              text = "Configura aquí las tarjetas bancarias y códigos QR que verán los vendedores al cobrar con Transfermóvil.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(
+              onClick = onOpenPaymentAccounts,
+              shape = RoundedCornerShape(12.dp),
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("mgmt_payment_accounts_button"),
+            ) {
+              Text(
+                text = "Gestionar tarjetas y QR (${state.paymentAccounts.size})",
+                fontSize = 12.sp,
+                maxLines = 2,
+                textAlign = TextAlign.Center,
+              )
             }
           }
         }
@@ -761,6 +801,9 @@ private fun SettingsTab(
             Spacer(Modifier.width(8.dp))
             Text(
               text = if (state.isServerMode) "Cambiar mi contraseña (mín. 8)" else "Cambiar contraseña / PIN administrador",
+              fontSize = 12.sp,
+              lineHeight = 14.sp,
+              maxLines = 2,
               textAlign = TextAlign.Center,
             )
           }
@@ -1027,7 +1070,7 @@ private fun SettingsTab(
             ) {
               Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(6.dp))
-              Text("Sobre nosotros", fontSize = 12.sp, lineHeight = 15.sp, maxLines = 2, textAlign = TextAlign.Center)
+              Text("Sobre nosotros", fontSize = 11.sp, lineHeight = 14.sp, maxLines = 2, textAlign = TextAlign.Center)
             }
             OutlinedButton(
               onClick = { legalTab = 1; showLegalDialog = true },
@@ -1037,7 +1080,7 @@ private fun SettingsTab(
             ) {
               Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(6.dp))
-              Text("Política de privacidad", fontSize = 12.sp, lineHeight = 15.sp, maxLines = 2, textAlign = TextAlign.Center)
+              Text("Política de privacidad", fontSize = 11.sp, lineHeight = 14.sp, maxLines = 2, textAlign = TextAlign.Center)
             }
           }
           Text(

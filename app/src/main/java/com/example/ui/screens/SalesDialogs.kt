@@ -198,8 +198,8 @@ fun CheckoutSaleDialog(
             Spacer(Modifier.width(8.dp))
             Text(
               text = "Aplicar descuento (requiere PIN)",
-              fontSize = 12.sp,
-              lineHeight = 15.sp,
+              fontSize = 11.sp,
+              lineHeight = 14.sp,
               maxLines = 2,
               textAlign = TextAlign.Center,
             )
@@ -243,11 +243,12 @@ fun CheckoutSaleDialog(
           if (cashDenominations.isNotEmpty()) {
             OutlinedButton(
               onClick = { showCashCounterDialog = true },
-              modifier = Modifier.fillMaxWidth().testTag("checkout_count_cash_button"),
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("checkout_count_cash_button"),
             ) {
-              Icon(Icons.Outlined.Calculate, contentDescription = null, modifier = Modifier.size(18.dp))
+              Icon(Icons.Outlined.Calculate, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(6.dp))
-              Text("Contar billetes y monedas")
+              Text("Contar billetes y monedas", fontSize = 12.sp, maxLines = 1)
             }
           }
           Text(
@@ -729,41 +730,41 @@ fun SaleReceiptDialog(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           OutlinedButton(
             onClick = onSharePdf,
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
           ) {
             Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
-            Text("Compartir", maxLines = 1, softWrap = false)
+            Text("Compartir", fontSize = 11.sp, maxLines = 1, softWrap = false)
           }
           OutlinedButton(
             onClick = onPrintPdf,
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
           ) {
-            Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(18.dp))
+            Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
-            Text("PDF", maxLines = 1, softWrap = false)
+            Text("PDF", fontSize = 11.sp, maxLines = 1, softWrap = false)
           }
         }
         OutlinedButton(
           onClick = onPrintTicket,
-          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
           modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
-          Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(18.dp))
+          Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(16.dp))
           Spacer(Modifier.width(6.dp))
-          Text("Imprimir ticket (Bluetooth)", textAlign = TextAlign.Center)
+          Text("Imprimir ticket (Bluetooth)", fontSize = 12.sp, maxLines = 1, textAlign = TextAlign.Center)
         }
         if (canRecordReturn && !s.isFullyReturned) {
           OutlinedButton(
             onClick = onRequestReturn,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("sale_receipt_return_button"),
           ) {
-            Icon(Icons.Outlined.Replay, contentDescription = null, tint = nexo.loss, modifier = Modifier.size(18.dp))
+            Icon(Icons.Outlined.Replay, contentDescription = null, tint = nexo.loss, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Registrar devolución", color = nexo.loss, fontWeight = FontWeight.SemiBold)
+            Text("Registrar devolución", fontSize = 12.sp, maxLines = 1, color = nexo.loss, fontWeight = FontWeight.SemiBold)
           }
         }
       }
@@ -842,6 +843,21 @@ fun SaleReturnDialog(
         modifier = Modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
+        val isOfflinePendingSale = s.id < 0L
+        if (isOfflinePendingSale) {
+          Surface(
+            shape = MaterialTheme.shapes.small,
+            color = nexo.warningContainer,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text(
+              text = "Esta venta está pendiente de enviarse al servidor. Sincroniza la conexión antes de devolverla.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.padding(10.dp),
+            )
+          }
+        }
         if (!isShiftOpen) {
           Surface(
             shape = MaterialTheme.shapes.small,
@@ -1002,6 +1018,10 @@ fun SaleReturnDialog(
     confirmButton = {
       Button(
         onClick = {
+          if (s.id < 0L) {
+            errorText = "Sincroniza la venta con el servidor antes de registrar una devolución."
+            return@Button
+          }
           if (!isShiftOpen) {
             errorText = "Abre un turno antes de confirmar la devolución."
             return@Button
@@ -1032,10 +1052,10 @@ fun SaleReturnDialog(
           }
           onConfirmReturn(lines, refundMethod, reasonInput)
         },
-        enabled = !isBusy && isShiftOpen,
+        enabled = !isBusy && isShiftOpen && s.id >= 0L,
         modifier = Modifier.testTag("sale_return_confirm_button"),
       ) {
-        Text("Confirmar devolución")
+        Text("Confirmar devolución", fontSize = 12.sp, maxLines = 1)
       }
     },
     dismissButton = {

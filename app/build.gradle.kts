@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.nexocontablepro.vmxpkz"
     minSdk = 24
     targetSdk = 36
-    versionCode = 7
-    versionName = "1.2.4"
+    versionCode = 9
+    versionName = "1.2.6"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

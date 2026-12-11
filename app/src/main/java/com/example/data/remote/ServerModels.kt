@@ -844,6 +844,14 @@ object ServerJsonParser {
       "image_url",
       "imagePath",
       "image_path",
+      "photoUrl",
+      "photo_url",
+      "mediaUrl",
+      "media_url",
+      "fileUrl",
+      "file_url",
+      "thumbnailUrl",
+      "thumbnail_url",
     ) ?: cleanOptionalString(obj, "imageName", "image_name")?.let { imgName ->
       if (imgName.startsWith("/") || imgName.startsWith("http", ignoreCase = true)) imgName else "/media/$imgName"
     } ?: cleanOptionalString(obj, "image_base64", "imageBase64")?.let { b64 ->
@@ -1277,11 +1285,17 @@ object ServerJsonParser {
   }
 
   fun parseSales(json: String): List<ServerSaleDto> {
-    val arr = JSONArray(json)
+    val trimmed = json.trim()
+    val arr = if (trimmed.startsWith("[")) {
+      JSONArray(trimmed)
+    } else {
+      val root = JSONObject(trimmed)
+      root.optJSONArray("sales") ?: root.optJSONArray("items") ?: JSONArray()
+    }
     return buildList {
       for (i in 0 until arr.length()) {
-        val obj = arr.getJSONObject(i)
-        val saleId = obj.getLong("id")
+        val obj = arr.optJSONObject(i) ?: continue
+        val saleId = jsonLongOrNull(obj, "id") ?: jsonLongOrNull(obj, "sale_id") ?: continue
         val itemsArr = obj.optJSONArray("items") ?: obj.optJSONArray("sale_items")
         val parsedItems = if (itemsArr != null) {
           buildList {
@@ -1293,44 +1307,75 @@ object ServerJsonParser {
                   id = it.optLong("id", 0L),
                   saleId = saleId,
                   productId = pid,
-                  productCodeSnapshot = it.optString("productCodeSnapshot", it.optString("product_code_snapshot", it.optString("code", ""))),
-                  productNameSnapshot = it.optString("productNameSnapshot", it.optString("product_name_snapshot", it.optString("name", ""))),
+                  productCodeSnapshot = cleanOptionalString(
+                    it,
+                    "productCodeSnapshot",
+                    "product_code_snapshot",
+                    "code",
+                    "product_code",
+                  ).orEmpty(),
+                  productNameSnapshot = cleanOptionalString(
+                    it,
+                    "productNameSnapshot",
+                    "product_name_snapshot",
+                    "name",
+                    "product_name",
+                  ).orEmpty(),
                   quantity = it.optDouble("quantity", 0.0),
-                  unitPriceCents = it.optLong("unitPriceCents", it.optLong("unit_price_cents", 0L)),
-                  unitCostCents = it.optLong("unitCostCents", it.optLong("unit_cost_cents", 0L)),
-                  lineTotalCents = it.optLong("lineTotalCents", it.optLong("line_total_cents", 0L)),
-                  lineCostCents = it.optLong("lineCostCents", it.optLong("line_cost_cents", 0L)),
+                  unitPriceCents = jsonLongOrNull(it, "unitPriceCents") ?: it.optLong("unit_price_cents", 0L),
+                  unitCostCents = jsonLongOrNull(it, "unitCostCents") ?: it.optLong("unit_cost_cents", 0L),
+                  lineTotalCents = jsonLongOrNull(it, "lineTotalCents") ?: it.optLong("line_total_cents", 0L),
+                  lineCostCents = jsonLongOrNull(it, "lineCostCents") ?: it.optLong("line_cost_cents", 0L),
                   returnedQuantity = it.optDouble("returnedQuantity", it.optDouble("returned_quantity", 0.0)),
                 )
               )
             }
           }
         } else emptyList()
+        val rawMethod = cleanOptionalString(obj, "paymentMethod", "payment_method") ?: "Efectivo"
+        val normalizedMethod = when (rawMethod.trim().uppercase()) {
+          "CASH", "EFECTIVO" -> "Efectivo"
+          "TRANSFERMOVIL", "TRANSFERMÓVIL", "TRANSFER", "TRANSFERENCIA", "TARJETA", "CARD" -> "Transfermóvil"
+          else -> rawMethod
+        }
         add(
           ServerSaleDto(
             id = saleId,
-            receiptNumber = obj.optString("receiptNumber", obj.optString("receipt_number", "")),
-            clientOperationId = obj.optString("clientOperationId", "srv-sale-$saleId"),
-            customerName = obj.optString("customerName", ""),
-            currencyCode = obj.optString("currencyCode", "CUP"),
-            currencySymbol = obj.optString("currencySymbol", "CUP "),
-            subtotalCents = obj.optLong("subtotalCents", 0L),
-            discountCents = obj.optLong("discountCents", 0L),
-            totalCents = obj.optLong("totalCents", 0L),
-            totalCostCents = obj.optLong("totalCostCents", 0L),
-            grossProfitCents = obj.optLong("grossProfitCents", 0L),
-            paymentMethod = obj.optString("paymentMethod", "Efectivo"),
-            paymentAccountId = jsonLongOrNull(obj, "paymentAccountId"),
-            paymentAccountLabel = obj.optString("paymentAccountLabel", ""),
-            amountPaidCents = obj.optLong("amountPaidCents", 0L),
-            changeCents = obj.optLong("changeCents", 0L),
-            notes = obj.optString("notes", ""),
-            performedBy = obj.optString("performedBy", obj.optString("attended_by", "")),
-            timestamp = obj.optLong("timestamp", 0L),
-            shiftId = jsonLongOrNull(obj, "shiftId") ?: jsonLongOrNull(obj, "store_shift_id"),
-            returnedCents = obj.optLong("returnedCents", 0L),
-            returnedCostCents = obj.optLong("returnedCostCents", 0L),
-            returnNotes = obj.optString("returnNotes", ""),
+            receiptNumber = cleanOptionalString(obj, "receiptNumber", "receipt_number").orEmpty(),
+            clientOperationId = cleanOptionalString(obj, "clientOperationId", "client_operation_id", "operation_id")
+              ?: "srv-sale-$saleId",
+            customerName = cleanOptionalString(obj, "customerName", "customer_name").orEmpty(),
+            currencyCode = cleanOptionalString(obj, "currencyCode", "currency_code") ?: "CUP",
+            currencySymbol = cleanOptionalString(obj, "currencySymbol", "currency_symbol") ?: "CUP ",
+            subtotalCents = jsonLongOrNull(obj, "subtotalCents") ?: obj.optLong("subtotal_cents", 0L),
+            discountCents = jsonLongOrNull(obj, "discountCents") ?: obj.optLong("discount_cents", 0L),
+            totalCents = jsonLongOrNull(obj, "totalCents") ?: obj.optLong("total_cents", 0L),
+            totalCostCents = jsonLongOrNull(obj, "totalCostCents") ?: obj.optLong("total_cost_cents", 0L),
+            grossProfitCents = jsonLongOrNull(obj, "grossProfitCents") ?: obj.optLong("gross_profit_cents", 0L),
+            paymentMethod = normalizedMethod,
+            paymentAccountId = jsonLongOrNull(obj, "paymentAccountId") ?: jsonLongOrNull(obj, "payment_account_id"),
+            paymentAccountLabel = cleanOptionalString(obj, "paymentAccountLabel", "payment_account_label").orEmpty(),
+            amountPaidCents = jsonLongOrNull(obj, "amountPaidCents") ?: obj.optLong("amount_paid_cents", 0L),
+            changeCents = jsonLongOrNull(obj, "changeCents") ?: obj.optLong("change_cents", 0L),
+            notes = cleanOptionalString(obj, "notes").orEmpty(),
+            performedBy = cleanOptionalString(
+              obj,
+              "performedBy",
+              "performed_by",
+              "attended_by",
+              "seller_username",
+              "username",
+            ).orEmpty(),
+            timestamp = jsonLongOrNull(obj, "timestamp")
+              ?: jsonLongOrNull(obj, "created_at")
+              ?: jsonLongOrNull(obj, "createdAt")
+              ?: 0L,
+            shiftId = jsonLongOrNull(obj, "shiftId")
+              ?: jsonLongOrNull(obj, "store_shift_id")
+              ?: jsonLongOrNull(obj, "shift_id"),
+            returnedCents = jsonLongOrNull(obj, "returnedCents") ?: obj.optLong("returned_cents", 0L),
+            returnedCostCents = jsonLongOrNull(obj, "returnedCostCents") ?: obj.optLong("returned_cost_cents", 0L),
+            returnNotes = cleanOptionalString(obj, "returnNotes", "return_notes").orEmpty(),
             storeId = jsonLongOrNull(obj, "storeId") ?: jsonLongOrNull(obj, "store_id"),
             sellerUserId = jsonLongOrNull(obj, "sellerUserId") ?: jsonLongOrNull(obj, "seller_user_id"),
             items = parsedItems,

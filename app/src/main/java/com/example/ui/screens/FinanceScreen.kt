@@ -662,8 +662,8 @@ private fun UnifiedFinanceScreen(
                 ) {
                   Text(
                     text = "Nueva entrada",
-                    fontSize = 12.sp,
-                    lineHeight = 15.sp,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
@@ -685,8 +685,8 @@ private fun UnifiedFinanceScreen(
                 Spacer(Modifier.width(4.dp))
                 Text(
                   text = "Historial (${state.purchases.size})",
-                  fontSize = 12.sp,
-                  lineHeight = 15.sp,
+                  fontSize = 11.sp,
+                  lineHeight = 14.sp,
                   maxLines = 2,
                   overflow = TextOverflow.Ellipsis,
                   textAlign = TextAlign.Center,
@@ -722,8 +722,8 @@ private fun UnifiedFinanceScreen(
                 ) {
                   Text(
                     text = "Registrar gasto",
-                    fontSize = 12.sp,
-                    lineHeight = 15.sp,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
@@ -745,8 +745,8 @@ private fun UnifiedFinanceScreen(
               Spacer(Modifier.width(4.dp))
               Text(
                 text = "Ver todos (${state.expenses.size})",
-                fontSize = 12.sp,
-                lineHeight = 15.sp,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
@@ -798,8 +798,9 @@ private fun UnifiedFinanceScreen(
             OutlinedButton(
               onClick = { onOpenAudits(2) },
               shape = RoundedCornerShape(12.dp),
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
               modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("finance_open_audits_button"),
-            ) { Text("Cuentas bancarias y QR", maxLines = 2, textAlign = TextAlign.Center) }
+            ) { Text("Cuentas bancarias y QR (Transfermóvil)", fontSize = 12.sp, maxLines = 2, textAlign = TextAlign.Center) }
           }
         }
       }
@@ -1066,7 +1067,7 @@ private fun PurchasesTab(
 
   pendingPayPurchase?.let { target ->
     var selectedPayMethod by remember(target.id) { mutableStateOf(PaymentMethod.CASH) }
-    val payOptions = listOf(PaymentMethod.CASH, PaymentMethod.TRANSFER, PaymentMethod.OWNER)
+    val payOptions = listOf(PaymentMethod.CASH, PaymentMethod.TRANSFERMOVIL, PaymentMethod.OWNER)
     AlertDialog(
       onDismissRequest = { pendingPayPurchase = null },
       title = { Text("Liquidar Entrada ${target.invoiceNumber}") },
@@ -1631,7 +1632,7 @@ private fun NewPurchaseDialog(
                     Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = nexo.warning, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                      text = "Turno cerrado: no se puede descontar efectivo ni transferencia. Las entradas se registran en Capital+.",
+                      text = "Turno cerrado: no se puede descontar efectivo ni Transfermóvil. Las entradas se registran en Capital+.",
                       style = MaterialTheme.typography.bodySmall,
                       color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -1639,7 +1640,7 @@ private fun NewPurchaseDialog(
                 }
               } else {
                 Text(
-                  text = "Saldo del turno — Efectivo: ${Formatters.formatMoney(shiftCashAvailableCents, currencySymbol)} • Transferencia: ${Formatters.formatMoney(shiftTransferAvailableCents, currencySymbol)}",
+                  text = "Saldo del turno — Efectivo: ${Formatters.formatMoney(shiftCashAvailableCents, currencySymbol)} • Transfermóvil: ${Formatters.formatMoney(shiftTransferAvailableCents, currencySymbol)}",
                   style = MaterialTheme.typography.labelSmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1651,7 +1652,7 @@ private fun NewPurchaseDialog(
               ) {
                 listOf(
                   PaymentMethod.CASH to "Efectivo",
-                  PaymentMethod.TRANSFER to "Transferencia",
+                  PaymentMethod.TRANSFERMOVIL to "Transfermóvil",
                   PaymentMethod.OWNER to "Capital+",
                 ).forEach { (method, label) ->
                   val methodEnabled = isShiftOpen || method == PaymentMethod.OWNER
@@ -1665,7 +1666,7 @@ private fun NewPurchaseDialog(
                 }
               }
 
-              if (isShiftOpen && totalCents > 0L && (selectedMethod == PaymentMethod.CASH || selectedMethod == PaymentMethod.TRANSFER)) {
+              if (isShiftOpen && totalCents > 0L && (selectedMethod == PaymentMethod.CASH || selectedMethod == PaymentMethod.TRANSFERMOVIL || selectedMethod == PaymentMethod.TRANSFER)) {
                 val availableChannel = if (selectedMethod == PaymentMethod.CASH) {
                   shiftCashAvailableCents
                 } else {
@@ -1758,7 +1759,7 @@ private fun NewPurchaseDialog(
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier.weight(1.4f).heightIn(min = 48.dp).testTag("purchase_confirm_button"),
               ) {
-                Text("Confirmar entrada", maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
+                Text("Confirmar entrada", fontSize = 12.sp, maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
               }
             }
           }
@@ -2704,8 +2705,10 @@ private fun NewExpenseDialog(
       ?: ExpenseCategory.ELECTRICITY
   }
   val initialMethod = remember(editingExpense?.id) {
-    listOf(PaymentMethod.CASH, PaymentMethod.TRANSFER).firstOrNull { it.label == editingExpense?.paymentMethod }
-      ?: PaymentMethod.CASH
+    when (editingExpense?.paymentMethod) {
+      PaymentMethod.TRANSFER.label, PaymentMethod.TRANSFERMOVIL.label -> PaymentMethod.TRANSFERMOVIL
+      else -> PaymentMethod.CASH
+    }
   }
   var selectedCategory by remember(editingExpense?.id) { mutableStateOf(initialCategory) }
   var catExpanded by remember { mutableStateOf(false) }
@@ -2823,7 +2826,7 @@ private fun NewExpenseDialog(
           modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
           horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          listOf(PaymentMethod.CASH, PaymentMethod.TRANSFER).forEach { m ->
+          listOf(PaymentMethod.CASH, PaymentMethod.TRANSFERMOVIL).forEach { m ->
             FilterChip(selected = selectedMethod == m, onClick = { selectedMethod = m }, label = { Text(m.label) })
           }
         }
@@ -3200,7 +3203,7 @@ private fun ManualCashDialog(
           modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
           horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          val allowedChannels = listOf(PaymentMethod.CASH, PaymentMethod.TRANSFERMOVIL, PaymentMethod.TRANSFER)
+          val allowedChannels = listOf(PaymentMethod.CASH, PaymentMethod.TRANSFERMOVIL)
           allowedChannels.forEach { m ->
             FilterChip(
               selected = selectedChannel == m,

@@ -1021,13 +1021,16 @@ class ServerClientTest {
         token = "tok",
         saleId = 88L,
         operationId = "ret-op-1",
-        items = listOf(com.example.data.remote.NexoApiClient.SaleReturnItemRequest(productId = 5L, quantity = 1.0, restock = true, saleItemId = 90L)),
+        items = listOf(5L to 1.0),
         refundMethod = "Efectivo",
         reason = "Defectuoso",
-      ).getOrThrow()
-      assertEquals(7L, retRes.returnId)
+        restock = true,
+        saleItemIdsByProductId = mapOf(5L to 90L),
+      )
+      assertTrue(retRes.isSuccess)
       assertTrue(receivedReturnPayload.contains("ret-op-1"))
       assertTrue(receivedReturnPayload.contains("\"restock\":true"))
+      assertTrue(receivedReturnPayload.contains("\"sale_item_id\":90"))
 
       val shrinkRes = client.postShrinkage(
         baseUrl = baseUrl,
@@ -1038,10 +1041,189 @@ class ServerClientTest {
         quantity = 2.0,
         reason = "Rotura",
         shiftId = 33L,
-      ).getOrThrow()
-      assertTrue(shrinkRes.ok)
+      )
+      assertTrue(shrinkRes.isSuccess)
       assertTrue(receivedShrinkageShiftFallback)
     } finally {
+      server.stop(0)
+    }
+  }
+
+  @Test
+  fun `parseSales normalizes Transferencia to Transfermovil and postSaleReturnWithRestock handles aliases`() = runBlocking {
+    val parsed = ServerJsonParser.parseSales(
+      """{"sales":[{"sale_id":701,"receipt_number":"V-0701","subtotal_cents":1000,"total_cents":1000,"payment_method":"Transferencia","store_id":2,"store_shift_id":14,"returned_cents":200,"items":[{"id":1,"product_id":5,"product_code":"C-5","product_name":"Café","quantity":2,"unit_price_cents":500,"line_total_cents":1000}]}]}"""
+    )
+    assertEquals(1, parsed.size)
+    assertEquals(701L, parsed[0].id)
+    assertEquals("Transfermóvil", parsed[0].paymentMethod)
+    assertEquals(2L, parsed[0].storeId)
+    assertEquals(200L, parsed[0].returnedCents)
+    assertEquals("C-5", parsed[0].items[0].productCodeSnapshot)
+
+    val attemptedRefundMethods = mutableListOf<String>()
+    var capturedStoreId = 0L
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext("/sales/701/return") { ex ->
+      val bodyText = ex.requestBody.bufferedReader().readText()
+      val req = org.json.JSONObject(bodyText)
+      val rm = req.optString("refund_method")
+      attemptedRefundMethods.add(rm)
+      capturedStoreId = req.optLong("store_id")
+      if (rm == "TRANSFERMOVIL") {
+        val ok = """{"return_id":15,"refund_cents":500,"duplicate":false}"""
+        ex.sendResponseHeaders(200, ok.toByteArray().size.toLong())
+        ex.responseBody.use { it.write(ok.toByteArray()) }
+      } else {
+        val err = """{"detail":"Invalid refund_method"}"""
+        ex.sendResponseHeaders(400, err.toByteArray().size.toLong())
+        ex.responseBody.use { it.write(err.toByteArray()) }
+      }
+    }
+    server.start()
+    try {
+      val baseUrl = "http://127.0.0.1:${server.address.port}"
+      val res = NexoApiClient().postSaleReturnWithRestock(
+        baseUrl = baseUrl,
+        token = "tok",
+        saleId = 701L,
+        operationId = "ret-alias-1",
+        itemsWithRestock = listOf(Triple(5L, 1.0, false)),
+        refundMethod = "Transfermóvil",
+        reason = "Daño",
+        storeId = 2L,
+        saleItemIdsByProductId = mapOf(5L to 1L),
+      )
+      assertTrue(res.isSuccess)
+      assertEquals(listOf("Transfermóvil", "TRANSFERMOVIL"), attemptedRefundMethods)
+      assertEquals(2L, capturedStoreId)
+    } finally {
+      server.stop(0)
+    }
+  }
+
+  @Test
+  fun `seller preserves payment accounts across sync and offline sale flushes onNetworkAvailable`() = runBlocking {
+    val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<NexoApplication>()
+    val serverPrefs = app.container.serverPreferences
+    serverPrefs.disconnectServer()
+
+    var postedOfflineSale = false
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext("/connect") { ex ->
+      val b = """{"service":"Nexo","api_version":"0.2.0","login_endpoint":"/auth/login","requires_individual_login":true,"needs_setup":false}"""
+      ex.sendResponseHeaders(200, b.toByteArray().size.toLong()); ex.responseBody.use { it.write(b.toByteArray()) }
+    }
+    server.createContext("/auth/login") { ex ->
+      val b = """{"access_token":"seller-tok","expires_at":9999999999,"user":{"id":4,"username":"ana","display_name":"Ana"}}"""
+      ex.sendResponseHeaders(200, b.toByteArray().size.toLong()); ex.responseBody.use { it.write(b.toByteArray()) }
+    }
+    server.createContext("/auth/me") { ex ->
+      val b = """{"id":4,"username":"ana","display_name":"Ana","active":1,"role":"SELLER","permissions":["sales.create","catalog.read"]}"""
+      ex.sendResponseHeaders(200, b.toByteArray().size.toLong()); ex.responseBody.use { it.write(b.toByteArray()) }
+    }
+    server.createContext("/business") { ex ->
+      val err = """{"detail":"Solo dueño"}"""
+      ex.sendResponseHeaders(403, err.toByteArray().size.toLong()); ex.responseBody.use { it.write(err.toByteArray()) }
+    }
+    var returnEmptyPaymentAccounts = false
+    server.createContext("/payment-accounts") { ex ->
+      val b = if (returnEmptyPaymentAccounts) {
+        "[]"
+      } else {
+        """[{"id":88,"holder_name":"Dueño","bank_name":"BPA","account_or_card_number":"9200123456789012","currency_code":"CUP","supports_transfer":true,"supports_transfermovil":true,"qr_url":"/media/qr_88.png","is_active":true}]"""
+      }
+      ex.sendResponseHeaders(200, b.toByteArray().size.toLong()); ex.responseBody.use { it.write(b.toByteArray()) }
+    }
+    server.createContext("/sync/pull") { ex ->
+      val b = """{"server_time":5000,"products":[{"id":5,"code":"P-5","name":"Café","costPriceCents":100,"salePriceCents":200,"minStock":1,"isActive":1,"updatedAt":5000}],"payment_accounts":[]}"""
+      ex.sendResponseHeaders(200, b.toByteArray().size.toLong()); ex.responseBody.use { it.write(b.toByteArray()) }
+    }
+    server.createContext("/stores") { ex ->
+      val b = """[{"id":1,"name":"Tienda 1","code":"T1","location":"","is_active":true,"open_shift_status":"OPEN"}]"""
+      ex.sendResponseHeaders(200, b.toByteArray().size.toLong()); ex.responseBody.use { it.write(b.toByteArray()) }
+    }
+    server.createContext("/products") { ex ->
+      val b = """[{"id":5,"code":"P-5","name":"Café","costPriceCents":100,"salePriceCents":200,"stock":10,"minStock":1,"isActive":1,"updatedAt":5000}]"""
+      ex.sendResponseHeaders(200, b.toByteArray().size.toLong()); ex.responseBody.use { it.write(b.toByteArray()) }
+    }
+    server.createContext("/inventory/stores/1") { ex ->
+      val b = """[{"product_id":5,"quantity":10.0}]"""
+      ex.sendResponseHeaders(200, b.toByteArray().size.toLong()); ex.responseBody.use { it.write(b.toByteArray()) }
+    }
+    server.createContext("/inventory/mine") { ex ->
+      ex.sendResponseHeaders(200, 2); ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.createContext("/inventory/assignments") { ex ->
+      ex.sendResponseHeaders(200, 2); ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.createContext("/sales") { ex ->
+      if (ex.requestMethod == "POST") {
+        postedOfflineSale = true
+        val b = """{"sale_id":702,"receipt_number":"V-0702","subtotal_cents":200,"discount_cents":0,"total_cents":200,"change_cents":0,"currency_code":"CUP","duplicate":false}"""
+        ex.sendResponseHeaders(200, b.toByteArray().size.toLong()); ex.responseBody.use { it.write(b.toByteArray()) }
+      } else {
+        ex.sendResponseHeaders(200, 2); ex.responseBody.use { it.write("[]".toByteArray()) }
+      }
+    }
+    server.createContext("/expenses") { ex ->
+      ex.sendResponseHeaders(200, 2); ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.createContext("/shifts/current") { ex ->
+      ex.sendResponseHeaders(404, 2); ex.responseBody.use { it.write("{}".toByteArray()) }
+    }
+    server.createContext("/categories") { ex ->
+      ex.sendResponseHeaders(200, 2); ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.createContext("/users") { ex ->
+      ex.sendResponseHeaders(403, 2); ex.responseBody.use { it.write("{}".toByteArray()) }
+    }
+    server.createContext("/cash/registers") { ex ->
+      ex.sendResponseHeaders(200, 2); ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.createContext("/inventory/alerts/low-stock") { ex ->
+      ex.sendResponseHeaders(200, 2); ex.responseBody.use { it.write("[]".toByteArray()) }
+    }
+    server.start()
+
+    try {
+      val baseUrl = "http://127.0.0.1:${server.address.port}"
+      val manager = NexoSyncManager(
+        apiClient = NexoApiClient(),
+        lanDiscovery = com.example.data.remote.LanServerDiscovery(),
+        serverPreferences = serverPrefs,
+        repository = app.container.repository,
+      )
+      manager.probeAndPair(baseUrl).getOrThrow()
+      manager.login("ana", "12345678").getOrThrow()
+      manager.stopPeriodicSync()
+
+      val afterLoginAccounts = app.container.repository.paymentAccountsFlow.first()
+      assertEquals(1, afterLoginAccounts.size)
+      assertEquals("9012", afterLoginAccounts[0].lastFourDigits)
+
+      // Subsequent pull returning 403 on /business and empty payment_accounts must keep owner's card for Seller
+      returnEmptyPaymentAccounts = true
+      manager.pullAll().getOrThrow()
+      val afterPullAccounts = app.container.repository.paymentAccountsFlow.first()
+      assertEquals(1, afterPullAccounts.size)
+      assertEquals("BPA", afterPullAccounts[0].bankName)
+
+      // Enqueue an offline sale directly and trigger onNetworkAvailable
+      serverPrefs.enqueuePendingOperation(
+        com.example.data.remote.PendingSyncOperation(
+          operationId = "offline-sale-test-1",
+          operationType = "SALE",
+          payloadJson = """{"client_operation_id":"offline-sale-test-1","store_id":1,"items":[{"product_id":5,"quantity":1}],"payment_method":"Efectivo","amount_paid_cents":200}""",
+          createdAt = System.currentTimeMillis(),
+        )
+      )
+      assertEquals(1, manager.pendingOpsFlow.first().size)
+      manager.onNetworkAvailable()
+      assertTrue("Expected offline sale to be flushed on reconnect", postedOfflineSale)
+      assertEquals(0, manager.pendingOpsFlow.first().size)
+    } finally {
+      serverPrefs.disconnectServer()
       server.stop(0)
     }
   }

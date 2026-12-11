@@ -179,7 +179,7 @@ fun ShiftCloseScreen(
     onDone: (ServerFinalizeCountResponse) -> Unit,
   ) -> Unit = { _, _, _, _, _, _ -> },
   onSyncNow: () -> Unit = {},
-  onPostShrinkage: (storeId: Long?, productId: Long, quantity: Double, reason: String, onDone: () -> Unit) -> Unit = { _, _, _, _, cb -> cb() },
+  onPostShrinkage: (storeId: Long?, productId: Long, quantity: Double, reason: String, shiftId: Long?, onDone: () -> Unit) -> Unit = { _, _, _, _, _, cb -> cb() },
   onRecordServerShiftExpense: (
     category: ExpenseCategory,
     concept: String,
@@ -1507,7 +1507,7 @@ private fun ServerShiftClosingScreen(
     onDone: (ServerFinalizeCountResponse) -> Unit,
   ) -> Unit,
   onReopenServerShift: (shiftId: Long, notes: String, onDone: () -> Unit) -> Unit,
-  onPostShrinkage: (storeId: Long?, productId: Long, quantity: Double, reason: String, onDone: () -> Unit) -> Unit,
+  onPostShrinkage: (storeId: Long?, productId: Long, quantity: Double, reason: String, shiftId: Long?, onDone: () -> Unit) -> Unit,
   onRecordExpense: (
     category: ExpenseCategory,
     concept: String,
@@ -1825,11 +1825,18 @@ private fun ServerShiftClosingScreen(
                 }
               },
               enabled = !isBusy,
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
               modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("audit_finalize_button"),
             ) {
-              Icon(Icons.Outlined.Check, contentDescription = null)
-              Spacer(Modifier.width(8.dp))
-              Text("Finalizar conteo y cerrar tienda")
+              Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text(
+                text = "Finalizar conteo y cerrar tienda",
+                fontSize = 12.sp,
+                lineHeight = 14.sp,
+                maxLines = 2,
+                textAlign = TextAlign.Center,
+              )
             }
           }
         }
@@ -1901,8 +1908,8 @@ private fun ServerShiftClosingScreen(
                   enabled = !isBusy,
                   shape = RoundedCornerShape(12.dp),
                   contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                  modifier = Modifier.weight(1f).widthIn(min = 130.dp).heightIn(min = 48.dp).testTag("server_shift_expense_btn"),
-                ) { Text("Registrar gasto", fontSize = 12.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center) }
+                  modifier = Modifier.weight(1f).widthIn(min = 120.dp).heightIn(min = 48.dp).testTag("server_shift_expense_btn"),
+                ) { Text("Registrar gasto", fontSize = 11.sp, lineHeight = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center) }
                 OutlinedButton(
                   onClick = {
                     shrinkagePreselectId = null
@@ -1911,8 +1918,8 @@ private fun ServerShiftClosingScreen(
                   enabled = !isBusy && audit.inventory.isNotEmpty(),
                   shape = RoundedCornerShape(12.dp),
                   contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                  modifier = Modifier.weight(1f).widthIn(min = 130.dp).heightIn(min = 48.dp).testTag("server_shift_shrinkage_btn"),
-                ) { Text("Merma / baja", fontSize = 12.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center) }
+                  modifier = Modifier.weight(1f).widthIn(min = 120.dp).heightIn(min = 48.dp).testTag("server_shift_shrinkage_btn"),
+                ) { Text("Merma / baja", fontSize = 11.sp, lineHeight = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center) }
               }
             }
           }
@@ -2048,9 +2055,9 @@ private fun ServerShiftClosingScreen(
                       shrinkagePreselectId = line.productId
                       showShrinkageDialog = true
                     },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    modifier = Modifier.heightIn(min = 36.dp),
-                  ) { Text("Merma", fontSize = 12.sp) }
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                  ) { Text("Merma", fontSize = 11.sp, maxLines = 1) }
                   Text(
                     text = if (abs(diff) < 0.0001) "OK" else String.format(java.util.Locale.US, "%+.2f", diff),
                     style = MaterialTheme.typography.labelMedium,
@@ -2184,7 +2191,7 @@ private fun ServerShiftClosingScreen(
         isBusy = isBusy,
         onDismiss = { showShrinkageDialog = false },
         onConfirm = { productId, qty, reason ->
-          onPostShrinkage(audit.shift.storeId, productId, qty, reason) {
+          onPostShrinkage(audit.shift.storeId, productId, qty, reason, audit.shift.id) {
             showShrinkageDialog = false
             reloadAuditPreviewAndResetLine(productId)
           }
@@ -2260,31 +2267,6 @@ private fun ServerShiftClosingScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
-        state.lastClosedCycleSummary?.let { summary ->
-          item {
-            Card(
-              shape = MaterialTheme.shapes.medium,
-              colors = CardDefaults.cardColors(containerColor = nexo.profitContainer.copy(alpha = 0.5f)),
-              border = BorderStroke(1.dp, nexo.profit.copy(alpha = 0.4f)),
-            ) {
-              Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Último Cuadre Global #${summary.cycleId}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Text("Ventas totales: ${Formatters.formatMoney(summary.totalSalesCents, sym)}", style = MaterialTheme.typography.bodySmall)
-                Text(
-                  text = "Efectivo contado: ${Formatters.formatMoney(summary.totalCashCountedCents, sym)} (Dif: ${Formatters.formatMoney(summary.totalCashDifferenceCents, sym, includeSign = true)})",
-                  style = MaterialTheme.typography.bodySmall,
-                )
-                Text(
-                  text = "Ganancia neta: ${Formatters.formatMoney(summary.totalNetProfitCents, sym)}",
-                  style = MaterialTheme.typography.labelLarge,
-                  fontWeight = FontWeight.Bold,
-                  color = if (summary.totalNetProfitCents >= 0L) nexo.profit else nexo.loss,
-                )
-              }
-            }
-          }
-        }
-
         if (shifts.isEmpty()) {
           item {
             EmptyStateCard(

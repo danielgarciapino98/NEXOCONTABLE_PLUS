@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -65,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.core.Formatters
 import com.example.core.ProductMetadataCodec
@@ -257,6 +259,8 @@ fun ProductFormDialog(
   activeProductsCount: Int = existingProducts.count { it.isActive },
   serverBaseUrl: String = "",
   authToken: String = "",
+  canRecordShrinkage: Boolean = false,
+  onRequestShrinkage: (() -> Unit)? = null,
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -417,11 +421,11 @@ fun ProductFormDialog(
                   )
                 },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                modifier = Modifier.weight(1f).testTag("product_photo_gallery_button"),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("product_photo_gallery_button"),
               ) {
                 Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Galería", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                Text("Galería", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
               }
               OutlinedButton(
                 onClick = {
@@ -438,11 +442,11 @@ fun ProductFormDialog(
                   }
                 },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                modifier = Modifier.weight(1f).testTag("product_photo_camera_button"),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("product_photo_camera_button"),
               ) {
                 Icon(Icons.Outlined.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Cámara", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                Text("Cámara", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
               }
             }
             if (selectedImagePath != null && !removeExistingImage) {
@@ -667,10 +671,30 @@ fun ProductFormDialog(
         }
         if (existing != null) {
           Text(
-            text = "Para modificar existencias o reponer stock usa Ajustes / Movimientos o Entradas.",
+            text = "Para modificar existencias o reponer stock usa Entradas o Transferencias.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
+          if (canRecordShrinkage && onRequestShrinkage != null) {
+            OutlinedButton(
+              onClick = onRequestShrinkage,
+              enabled = !isBusy,
+              shape = RoundedCornerShape(10.dp),
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("product_edit_shrinkage_button"),
+            ) {
+              Text(
+                text = "Registrar merma / baja",
+                fontSize = 12.sp,
+                color = nexo.loss,
+                maxLines = 1,
+                softWrap = false,
+              )
+            }
+          }
         }
         if (errorText != null) {
           Text(errorText!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)

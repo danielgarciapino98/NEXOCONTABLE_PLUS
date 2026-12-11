@@ -387,6 +387,34 @@ class NexoApiClient(
     }
   }
 
+  private fun extractUploadedImageUrl(raw: String): String? {
+    val root = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+    val candidates = listOfNotNull(
+      root,
+      root.optJSONObject("product"),
+      root.optJSONObject("data"),
+    )
+    for (obj in candidates) {
+      val found = listOf(
+        "image_url",
+        "imageUrl",
+        "image_path",
+        "imagePath",
+        "photo_url",
+        "photoUrl",
+        "media_url",
+        "mediaUrl",
+        "file_url",
+        "fileUrl",
+        "url",
+      ).firstNotNullOfOrNull { key ->
+        obj.optString(key, "").trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+      }
+      if (found != null) return found
+    }
+    return null
+  }
+
   suspend fun uploadProductImage(
     baseUrl: String,
     token: String,
@@ -411,15 +439,7 @@ class NexoApiClient(
               mimeType = mime,
               bytes = imageBytes,
             )
-            val obj = runCatching { JSONObject(raw) }.getOrNull()
-            val url = obj?.let {
-              it.optString("image_url")
-                .ifBlank { it.optString("imageUrl") }
-                .ifBlank { it.optString("image_path") }
-                .ifBlank { it.optString("imagePath") }
-                .ifBlank { it.optString("url") }
-            }?.takeIf { it.isNotBlank() && it != "null" }
-            return@runCatching url
+            return@runCatching extractUploadedImageUrl(raw)
           } catch (err: ApiHttpException) {
             lastErr = err
             if (err.statusCode != 404 && err.statusCode != 405 && err.statusCode != 415 && err.statusCode != 422) {
@@ -429,35 +449,34 @@ class NexoApiClient(
         }
       }
       if (!imageBase64.isNullOrBlank()) {
-        val jsonBody = JSONObject().apply { put("image_base64", imageBase64) }.toString()
-        for (path in paths) {
-          try {
-            val raw = execute("POST", baseUrl, path, token = token, bodyJson = jsonBody)
-            val obj = runCatching { JSONObject(raw) }.getOrNull()
-            val url = obj?.let {
-              it.optString("image_url")
-                .ifBlank { it.optString("imageUrl") }
-                .ifBlank { it.optString("image_path") }
-                .ifBlank { it.optString("url") }
-            }?.takeIf { it.isNotBlank() && it != "null" }
-            return@runCatching url
-          } catch (err: ApiHttpException) {
-            lastErr = err
-            if (err.statusCode != 404 && err.statusCode != 405 && err.statusCode != 415 && err.statusCode != 422) {
-              throw err
+        val base64Payloads = buildList {
+          add(JSONObject().apply { put("image_base64", imageBase64) }.toString())
+          if (!imageBase64.startsWith("data:", ignoreCase = true)) {
+            add(JSONObject().apply { put("image_base64", "data:$mime;base64,$imageBase64") }.toString())
+          }
+        }
+        for (jsonBody in base64Payloads) {
+          for (path in paths) {
+            try {
+              val raw = execute("POST", baseUrl, path, token = token, bodyJson = jsonBody)
+              return@runCatching extractUploadedImageUrl(raw)
+            } catch (err: ApiHttpException) {
+              lastErr = err
+              if (err.statusCode != 404 && err.statusCode != 405 && err.statusCode != 415 && err.statusCode != 422) {
+                throw err
+              }
             }
           }
         }
-        try {
-          val raw = execute("PATCH", baseUrl, "/products/$productId", token = token, bodyJson = jsonBody)
-          val obj = runCatching { JSONObject(raw) }.getOrNull()
-          val url = obj?.let {
-            it.optString("image_url")
-              .ifBlank { it.optString("imageUrl") }
-              .ifBlank { it.optString("image_path") }
-          }?.takeIf { it.isNotBlank() && it != "null" }
-          if (url != null) return@runCatching url
-        } catch (_: ApiHttpException) {
+        for (method in listOf("PATCH", "PUT")) {
+          for (jsonBody in base64Payloads) {
+            try {
+              val raw = execute(method, baseUrl, "/products/$productId", token = token, bodyJson = jsonBody)
+              val url = extractUploadedImageUrl(raw)
+              if (url != null) return@runCatching url
+            } catch (_: ApiHttpException) {
+            }
+          }
         }
       }
       if (lastErr != null) throw lastErr
@@ -1065,36 +1084,89 @@ class NexoApiClient(
     reason: String,
     restock: Boolean = true,
     saleItemIdsByProductId: Map<Long, Long> = emptyMap(),
+  ): Result<Unit> = postSaleReturnWithRestock(
+    baseUrl = baseUrl,
+    token = token,
+    saleId = saleId,
+    operationId = operationId,
+    itemsWithRestock = items.map { (pid, qty) -> Triple(pid, qty, restock) },
+    refundMethod = refundMethod,
+    reason = reason,
+    storeId = null,
+    saleItemIdsByProductId = saleItemIdsByProductId,
+  )
+
+  suspend fun postSaleReturnWithRestock(
+    baseUrl: String,
+    token: String,
+    saleId: Long,
+    operationId: String,
+    itemsWithRestock: List<Triple<Long, Double, Boolean>>,
+    refundMethod: String,
+    reason: String,
+    storeId: Long? = null,
+    saleItemIdsByProductId: Map<Long, Long> = emptyMap(),
   ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
-      val body = JSONObject().apply {
-        put("operation_id", operationId)
-        put("client_operation_id", operationId)
-        put("refund_method", refundMethod)
-        put("reason", reason.trim())
-        put("items", JSONArray().apply {
-          items.forEach { (pid, qty) ->
-            put(JSONObject().apply {
-              put("product_id", pid)
-              put("quantity", qty)
-              put("restock", restock)
-              saleItemIdsByProductId[pid]?.takeIf { it > 0L }?.let { itemId ->
-                put("sale_item_id", itemId)
-              }
-            })
-          }
-        })
-      }.toString()
-      val paths = listOf("/sales/$saleId/return", "/sales/$saleId/returns")
+      val methodCandidates = when (refundMethod.trim().lowercase()) {
+        "transfermóvil", "transfermovil", "transferencia" ->
+          listOf(refundMethod, "Transfermóvil", "TRANSFERMOVIL", "Transferencia", "TRANSFER")
+        "efectivo", "cash" ->
+          listOf(refundMethod, "Efectivo", "CASH")
+        else -> listOf(refundMethod)
+      }.distinct()
+      val paths = listOf(
+        "/sales/$saleId/return",
+        "/sales/$saleId/returns",
+        "/api/sales/$saleId/return",
+        "/api/sales/$saleId/returns",
+      )
       var lastErr: ApiHttpException? = null
-      for (path in paths) {
-        try {
-          execute("POST", baseUrl, path, token = token, bodyJson = body)
-          return@runCatching
-        } catch (err: ApiHttpException) {
-          lastErr = err
-          if (err.statusCode != 404 && err.statusCode != 405) throw err
+      for ((idx, methodCandidate) in methodCandidates.withIndex()) {
+        val body = JSONObject().apply {
+          put("operation_id", operationId)
+          put("client_operation_id", operationId)
+          if (storeId != null && storeId > 0L) put("store_id", storeId)
+          put("refund_method", methodCandidate)
+          put("payment_method", methodCandidate)
+          put("restock", itemsWithRestock.any { it.third })
+          put("reason", reason.trim())
+          put("items", JSONArray().apply {
+            itemsWithRestock.forEach { (pid, qty, lineRestock) ->
+              put(JSONObject().apply {
+                put("product_id", pid)
+                put("quantity", qty)
+                put("restock", lineRestock)
+                saleItemIdsByProductId[pid]?.takeIf { it > 0L }?.let { itemId ->
+                  put("sale_item_id", itemId)
+                }
+              })
+            }
+          })
+        }.toString()
+
+        var retryWithNextMethod = false
+        for (path in paths) {
+          try {
+            execute("POST", baseUrl, path, token = token, bodyJson = body)
+            return@runCatching
+          } catch (err: ApiHttpException) {
+            lastErr = err
+            if (err.statusCode == 404 || err.statusCode == 405) {
+              continue
+            }
+            val msgLower = (err.message ?: "").lowercase()
+            val isMethodComplaint = (err.statusCode == 400 || err.statusCode == 422) &&
+              idx < methodCandidates.lastIndex &&
+              (msgLower.contains("method") || msgLower.contains("método") || msgLower.contains("canal") || msgLower.contains("refund"))
+            if (isMethodComplaint) {
+              retryWithNextMethod = true
+              break
+            }
+            throw err
+          }
         }
+        if (!retryWithNextMethod) break
       }
       if (lastErr != null) throw lastErr
       Unit

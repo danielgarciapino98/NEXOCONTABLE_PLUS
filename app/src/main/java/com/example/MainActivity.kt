@@ -547,20 +547,11 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onSyncNow = viewModel::syncNow,
                     onSelectActiveStore = viewModel::selectActiveStore,
                     onOpenServerShift = viewModel::openServerShift,
-                    onOpenGlobalCycle = viewModel::openGlobalCycle,
-                    onCloseGlobalCycle = viewModel::closeGlobalCycle,
-                    onPostGlobalClose = viewModel::postGlobalClose,
-                    onCreateCashRegister = viewModel::createCashRegister,
-                    onAuthorizeUserOnRegister = viewModel::authorizeUserOnRegister,
                     printerPaperWidthMm = printerPaperWidthMm,
                     onPrintTransferTicket = viewModel::printTransferTicket,
                     onSaveTransferPdf = viewModel::saveTransferPdfToUri,
                     onShareTransferPdf = viewModel::shareTransferPdf,
                     onPrintTransferPdf = viewModel::printTransferPdf,
-                    onPrintCycleSummaryTicket = viewModel::printGlobalCycleSummaryTicket,
-                    onSaveCycleSummaryPdf = viewModel::saveGlobalCycleSummaryPdfToUri,
-                    onShareCycleSummaryPdf = viewModel::shareGlobalCycleSummaryPdf,
-                    onPrintCycleSummaryPdf = viewModel::printGlobalCycleSummaryPdf,
                     onMessage = viewModel::notifyMessage,
                     onLogout = viewModel::logout,
                   )
@@ -638,7 +629,9 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onSetProductActive = viewModel::setProductActive,
                     onPostInventoryAssignment = viewModel::postInventoryAssignment,
                     onPostInventoryTransfer = viewModel::postInventoryTransfer,
-                    onPostInventoryShrinkage = viewModel::postInventoryShrinkage,
+                    onPostInventoryShrinkage = { storeId, productId, qty, reason, onDone ->
+                      viewModel.postInventoryShrinkage(storeId, productId, qty, reason, onDone = onDone)
+                    },
                     lastCompletedTransfer = lastCompletedTransfer,
                     onDismissTransferReceipt = viewModel::dismissTransferReceipt,
                     onPrintTransferTicket = viewModel::printTransferTicket,
@@ -743,6 +736,10 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                       onSyncNow = viewModel::syncNow,
                       onDisconnectServer = viewModel::disconnectServer,
                       onCheckAppUpdates = { viewModel.checkAppUpdateIfNeeded(rootContext, forceCheck = true) },
+                      onOpenPaymentAccounts = {
+                        auditsInitialTab = 2
+                        navController.navigate(NexoRoutes.AUDITS)
+                      },
                       onSetUserActive = viewModel::setUserActive,
                       onResetUserPassword = viewModel::resetUserPassword,
                       onMessage = viewModel::notifyMessage,
@@ -797,7 +794,9 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                       onLoadShiftAuditPreview = viewModel::loadShiftAuditPreview,
                       onFinalizeShiftCount = viewModel::finalizeShiftCount,
                       onSyncNow = viewModel::syncNow,
-                      onPostShrinkage = viewModel::postInventoryShrinkage,
+                      onPostShrinkage = { storeId, productId, qty, reason, shiftId, onDone ->
+                        viewModel.postInventoryShrinkage(storeId, productId, qty, reason, shiftId = shiftId, onDone = onDone)
+                      },
                       onRecordServerShiftExpense = { cat, concept, amount, dateMs, method, notes, storeId, onDone ->
                         viewModel.recordExpense(cat, concept, amount, dateMs, method, notes, scope = "STORE", storeId = storeId, onDone = onDone)
                       },

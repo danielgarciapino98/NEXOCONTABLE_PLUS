@@ -347,10 +347,10 @@ class ExampleRobolectricTest {
       composeTestRule.onAllNodesWithTag("purchase_entry_list").fetchSemanticsNodes().isNotEmpty()
     }
 
-    // Closed shift: Efectivo & Transferencia disabled, Capital+ selected
+    // Closed shift: Efectivo & Transfermóvil disabled, Capital+ selected
     composeTestRule.onNodeWithTag("purchase_entry_list").performScrollToNode(hasTestTag("purchase_payment_chip_cash"))
     composeTestRule.onNodeWithTag("purchase_payment_chip_cash").performScrollTo().assertIsNotEnabled()
-    composeTestRule.onNodeWithTag("purchase_payment_chip_transfer").performScrollTo().assertIsNotEnabled()
+    composeTestRule.onNodeWithTag("purchase_payment_chip_transfermovil").performScrollTo().assertIsNotEnabled()
     composeTestRule.onNodeWithTag("purchase_payment_chip_owner").performScrollTo().assertIsSelected()
 
     // Scanning unknown code while dialog is open triggers confirmation prompt -> pre-fills new product form

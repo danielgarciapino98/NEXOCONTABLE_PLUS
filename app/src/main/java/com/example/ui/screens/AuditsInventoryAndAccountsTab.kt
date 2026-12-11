@@ -367,8 +367,7 @@ fun PaymentAccountsTab(
               Text(
                 text = listOfNotNull(
                   acc.currencyCode,
-                  if (acc.supportsTransfermovil) "Transfermóvil" else null,
-                  if (acc.supportsTransfer) "Transferencia" else null,
+                  if (acc.supportsTransfermovil || acc.supportsTransfer) "Transfermóvil" else null,
                   acc.phoneNumber.takeIf { it.isNotBlank() }?.let { "Tel: $it" },
                 ).joinToString(" • "),
                 style = MaterialTheme.typography.labelSmall,
