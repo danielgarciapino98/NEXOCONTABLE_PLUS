@@ -2623,6 +2623,60 @@ class NexoRepository(
     }
   }
 
+  suspend fun upsertSyncedSaleDetail(detail: ServerSaleDto) {
+    db.withTransaction {
+      saleDao.insertAllSales(
+        listOf(
+          SaleEntity(
+            id = detail.id,
+            receiptNumber = detail.receiptNumber,
+            clientOperationId = detail.clientOperationId,
+            customerName = detail.customerName,
+            currencyCode = detail.currencyCode,
+            currencySymbol = detail.currencySymbol,
+            subtotalCents = detail.subtotalCents,
+            discountCents = detail.discountCents,
+            totalCents = detail.totalCents,
+            totalCostCents = detail.totalCostCents,
+            grossProfitCents = detail.grossProfitCents,
+            paymentMethod = detail.paymentMethod,
+            paymentAccountId = detail.paymentAccountId,
+            paymentAccountLabel = detail.paymentAccountLabel,
+            amountPaidCents = detail.amountPaidCents,
+            changeCents = detail.changeCents,
+            notes = detail.notes,
+            performedBy = detail.performedBy,
+            timestamp = detail.timestamp,
+            shiftId = detail.shiftId,
+            returnedCents = detail.returnedCents,
+            returnedCostCents = detail.returnedCostCents,
+            returnNotes = detail.returnNotes,
+          )
+        )
+      )
+      if (detail.items.isNotEmpty()) {
+        saleDao.deleteItemsForSale(detail.id)
+        saleDao.insertAllSaleItems(
+          detail.items.mapIndexed { idx, it ->
+            SaleItemEntity(
+              id = if (it.id > 0L) it.id else (detail.id * 1000L + idx + 1L),
+              saleId = detail.id,
+              productId = it.productId,
+              productCodeSnapshot = it.productCodeSnapshot,
+              productNameSnapshot = it.productNameSnapshot,
+              quantity = it.quantity,
+              unitPriceCents = it.unitPriceCents,
+              unitCostCents = it.unitCostCents,
+              lineTotalCents = it.lineTotalCents,
+              lineCostCents = it.lineCostCents,
+              returnedQuantity = it.returnedQuantity,
+            )
+          }
+        )
+      }
+    }
+  }
+
   suspend fun replaceSyncedExpenses(serverExpenses: List<ServerExpenseDto>) {
     db.withTransaction {
       expenseDao.deleteAll()

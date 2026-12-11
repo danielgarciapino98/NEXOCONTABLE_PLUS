@@ -26,9 +26,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -61,10 +65,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
@@ -78,8 +84,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -351,17 +359,37 @@ fun InventoryScreen(
 
   Scaffold(
     floatingActionButton = {
-      if (selectedTab == 0 && canWrite) {
-        FloatingActionButton(
-          onClick = {
-            editingProduct = null
-            prefillCodeForNew = ""
-            showCreateDialog = true
-          },
-          containerColor = MaterialTheme.colorScheme.primary,
-          modifier = Modifier.testTag("add_product_fab"),
+      if (selectedTab == 0 && (canWrite || (state.config != null && availableStockCount > 0))) {
+        Column(
+          horizontalAlignment = Alignment.End,
+          verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          Icon(Icons.Outlined.Add, contentDescription = "Nuevo producto")
+          if (state.config != null && availableStockCount > 0) {
+            SmallFloatingActionButton(
+              onClick = { showAvailableExportDialog = true },
+              containerColor = MaterialTheme.colorScheme.secondaryContainer,
+              contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+              modifier = Modifier.minimumInteractiveComponentSize().testTag("inventory_export_available_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Print,
+                contentDescription = "Exportar o imprimir disponible ($availableStockCount)",
+              )
+            }
+          }
+          if (canWrite) {
+            FloatingActionButton(
+              onClick = {
+                editingProduct = null
+                prefillCodeForNew = ""
+                showCreateDialog = true
+              },
+              containerColor = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.testTag("add_product_fab"),
+            ) {
+              Icon(Icons.Outlined.Add, contentDescription = "Nuevo producto")
+            }
+          }
         }
       }
     },
@@ -394,52 +422,54 @@ fun InventoryScreen(
       if (selectedTab == 0) {
         LazyColumn(
           modifier = Modifier.fillMaxSize(),
-          contentPadding = PaddingValues(16.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp),
+          contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 128.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           item {
             Card(
-              shape = MaterialTheme.shapes.medium,
+              shape = RoundedCornerShape(10.dp),
               colors = CardDefaults.cardColors(containerColor = nexo.navy),
             ) {
               Row(
                 modifier = Modifier
                   .fillMaxWidth()
-                  .padding(14.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                  .padding(horizontal = 12.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
                 Column(modifier = Modifier.weight(1f)) {
                   Text(
-                    text = "Valor del Inventario (Costo)",
+                    text = "Valor Costo",
                     style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.sp,
                     color = Color(0xFFCBD5E1),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                   )
                   AutoShrinkSingleLineText(
                     text = Formatters.formatMoney(totalCostValue, sym),
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.titleSmall,
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
-                    minFontSize = 11.sp,
+                    minFontSize = 10.sp,
                   )
                 }
                 Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
                   Text(
-                    text = "Valor Potencial Venta",
+                    text = "Valor Venta",
                     style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.sp,
                     color = Color(0xFFCBD5E1),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                   )
                   AutoShrinkSingleLineText(
                     text = Formatters.formatMoney(totalSaleValue, sym),
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     color = nexo.profitContainer,
                     fontWeight = FontWeight.Bold,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                    minFontSize = 11.sp,
+                    textAlign = TextAlign.End,
+                    minFontSize = 10.sp,
                   )
                 }
               }
@@ -447,132 +477,164 @@ fun InventoryScreen(
           }
 
           item {
-            OutlinedTextField(
-              value = searchQuery,
-              onValueChange = { searchQuery = it },
-              placeholder = { Text("Buscar por código, nombre o categoría...") },
-              leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-              trailingIcon = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                  ClearTextButton(value = searchQuery, onClear = { searchQuery = "" })
-                  IconButton(
-                    onClick = { showSearchScanner = true },
-                    modifier = Modifier.testTag("inventory_scan_search_button"),
-                  ) {
-                    Icon(Icons.Outlined.QrCodeScanner, contentDescription = "Escanear código")
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = MaterialTheme.colorScheme.surface,
+              border = BorderStroke(1.dp, nexo.cardBorder),
+              modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Search,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(18.dp),
+                )
+                Box(
+                  modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+                  contentAlignment = Alignment.CenterStart,
+                ) {
+                  if (searchQuery.isEmpty()) {
+                    Text(
+                      text = "Buscar código, nombre o categoría...",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
                   }
+                  BasicTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    singleLine = true,
+                    textStyle = TextStyle(
+                      color = MaterialTheme.colorScheme.onSurface,
+                      fontSize = 13.sp,
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .focusRequester(searchFocusRequester)
+                      .testTag("product_search_input"),
+                  )
                 }
-              },
-              singleLine = true,
-              modifier = Modifier.fillMaxWidth().focusRequester(searchFocusRequester).testTag("product_search_input"),
-            )
+                ClearTextButton(value = searchQuery, onClear = { searchQuery = "" })
+                IconButton(
+                  onClick = { showSearchScanner = true },
+                  modifier = Modifier.size(40.dp).minimumInteractiveComponentSize().testTag("inventory_scan_search_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Outlined.QrCodeScanner,
+                    contentDescription = "Escanear código",
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+              }
+            }
           }
 
           item {
             val categoryCounts = remember(state.products) {
               state.products.groupingBy { it.category.trim().ifEmpty { "General" }.lowercase() }.eachCount()
             }
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-              Row(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              if (canWrite) {
                 FilterChip(
-                  selected = filterMode == InventoryFilterMode.OUT_OF_STOCK,
-                  onClick = {
-                    filterMode = if (filterMode == InventoryFilterMode.OUT_OF_STOCK) {
-                      InventoryFilterMode.ALL
-                    } else {
-                      InventoryFilterMode.OUT_OF_STOCK
-                    }
+                  selected = false,
+                  onClick = { showCategoriesDialog = true },
+                  leadingIcon = {
+                    Icon(
+                      Icons.Outlined.Category,
+                      contentDescription = "Gestionar categorías",
+                      modifier = Modifier.size(14.dp),
+                    )
                   },
-                  label = { Text("Agotados ($outOfStockCount)", maxLines = 1, softWrap = false) },
-                  modifier = Modifier.testTag("inventory_filter_out_of_stock"),
+                  label = { Text("Categorías", fontSize = 11.sp, maxLines = 1, softWrap = false) },
+                  modifier = Modifier.heightIn(min = 32.dp).testTag("inventory_manage_categories_button"),
                 )
-                FilterChip(
-                  selected = filterMode == InventoryFilterMode.LOW_STOCK,
-                  onClick = {
-                    filterMode = if (filterMode == InventoryFilterMode.LOW_STOCK) {
-                      InventoryFilterMode.ALL
-                    } else {
-                      InventoryFilterMode.LOW_STOCK
-                    }
-                  },
-                  label = { Text("Poco inventario ($lowStockCount)", maxLines = 1, softWrap = false) },
-                  modifier = Modifier.testTag("inventory_filter_low_stock"),
-                )
-                if (state.archivedProducts.isNotEmpty() || filterMode == InventoryFilterMode.ARCHIVED) {
-                  FilterChip(
-                    selected = filterMode == InventoryFilterMode.ARCHIVED,
-                    onClick = {
-                      filterMode = if (filterMode == InventoryFilterMode.ARCHIVED) {
-                        InventoryFilterMode.ALL
-                      } else {
-                        InventoryFilterMode.ARCHIVED
-                      }
-                    },
-                    leadingIcon = { Icon(Icons.Outlined.Archive, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Archivados (${state.archivedProducts.size})", maxLines = 1, softWrap = false) },
-                    modifier = Modifier.testTag("inventory_filter_archived"),
-                  )
-                }
               }
-
-              Row(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                if (canWrite) {
-                  FilterChip(
-                    selected = false,
-                    onClick = { showCategoriesDialog = true },
-                    leadingIcon = {
-                      Icon(
-                        Icons.Outlined.Category,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                      )
-                    },
-                    label = { Text("Categorías", maxLines = 1, softWrap = false) },
-                    modifier = Modifier.testTag("inventory_manage_categories_button"),
-                  )
-                }
-                categories.forEach { cat ->
-                  val count = if (cat == "Todas") {
-                    state.products.size
+              categories.forEach { cat ->
+                val count = if (cat == "Todas") state.products.size else (categoryCounts[cat.lowercase()] ?: 0)
+                FilterChip(
+                  selected = selectedCategory == cat && filterMode == InventoryFilterMode.ALL,
+                  onClick = {
+                    selectedCategory = cat
+                    if (filterMode == InventoryFilterMode.ARCHIVED) filterMode = InventoryFilterMode.ALL
+                  },
+                  label = { Text("$cat ($count)", fontSize = 11.sp, maxLines = 1, softWrap = false) },
+                  modifier = Modifier.heightIn(min = 32.dp).testTag("inventory_category_chip_$cat"),
+                )
+              }
+              FilterChip(
+                selected = filterMode == InventoryFilterMode.OUT_OF_STOCK,
+                onClick = {
+                  filterMode = if (filterMode == InventoryFilterMode.OUT_OF_STOCK) {
+                    InventoryFilterMode.ALL
                   } else {
-                    categoryCounts[cat.lowercase()] ?: 0
+                    InventoryFilterMode.OUT_OF_STOCK
                   }
-                  FilterChip(
-                    selected = selectedCategory == cat,
-                    onClick = { selectedCategory = cat },
-                    label = { Text("$cat ($count)", maxLines = 1, softWrap = false) },
-                    modifier = Modifier.testTag("inventory_category_chip_$cat"),
-                  )
-                }
+                },
+                label = { Text("Agotados ($outOfStockCount)", fontSize = 11.sp, maxLines = 1, softWrap = false) },
+                modifier = Modifier.heightIn(min = 32.dp).testTag("inventory_filter_out_of_stock"),
+              )
+              FilterChip(
+                selected = filterMode == InventoryFilterMode.LOW_STOCK,
+                onClick = {
+                  filterMode = if (filterMode == InventoryFilterMode.LOW_STOCK) {
+                    InventoryFilterMode.ALL
+                  } else {
+                    InventoryFilterMode.LOW_STOCK
+                  }
+                },
+                label = { Text("Bajo ($lowStockCount)", fontSize = 11.sp, maxLines = 1, softWrap = false) },
+                modifier = Modifier.heightIn(min = 32.dp).testTag("inventory_filter_low_stock"),
+              )
+              if (state.archivedProducts.isNotEmpty() || filterMode == InventoryFilterMode.ARCHIVED) {
+                FilterChip(
+                  selected = filterMode == InventoryFilterMode.ARCHIVED,
+                  onClick = {
+                    filterMode = if (filterMode == InventoryFilterMode.ARCHIVED) {
+                      InventoryFilterMode.ALL
+                    } else {
+                      InventoryFilterMode.ARCHIVED
+                    }
+                  },
+                  leadingIcon = { Icon(Icons.Outlined.Archive, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                  label = { Text("Archivados (${state.archivedProducts.size})", fontSize = 11.sp, maxLines = 1, softWrap = false) },
+                  modifier = Modifier.heightIn(min = 32.dp).testTag("inventory_filter_archived"),
+                )
               }
             }
           }
 
           if (state.isServerMode) {
             item {
-              Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
                 Row(
-                  modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  verticalAlignment = Alignment.CenterVertically,
                 ) {
                   if (state.canReadWarehouse || state.canManageCatalog) {
                     FilterChip(
                       selected = selectedPoolStoreId == null,
                       onClick = { selectedPoolStoreId = null },
-                      label = { Text("Almacén general", maxLines = 1, softWrap = false) },
-                      modifier = Modifier.testTag("inventory_pool_warehouse"),
+                      label = { Text("Almacén", fontSize = 11.sp, maxLines = 1, softWrap = false) },
+                      modifier = Modifier.heightIn(min = 32.dp).testTag("inventory_pool_warehouse"),
                     )
                   }
                   activeStores.forEach { store ->
@@ -580,66 +642,27 @@ fun InventoryScreen(
                       selected = selectedPoolStoreId == store.id,
                       onClick = { selectedPoolStoreId = store.id },
                       leadingIcon = {
-                        Icon(Icons.Outlined.Storefront, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Outlined.Storefront, contentDescription = null, modifier = Modifier.size(14.dp))
                       },
-                      label = { Text(store.name, maxLines = 1, softWrap = false) },
-                      modifier = Modifier.testTag("inventory_pool_store_${store.id}"),
+                      label = { Text(store.name, fontSize = 11.sp, maxLines = 1, softWrap = false) },
+                      modifier = Modifier.heightIn(min = 32.dp).testTag("inventory_pool_store_${store.id}"),
                     )
                   }
                 }
                 if (state.canAssignInventory) {
-                  Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  Button(
+                    onClick = { showTransferDialog = true },
+                    enabled = !isBusy && state.products.isNotEmpty() && activeStores.isNotEmpty(),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 36.dp).minimumInteractiveComponentSize().testTag("inventory_transfer_btn"),
                   ) {
-                    Button(
-                      onClick = { showTransferDialog = true },
-                      enabled = !isBusy && state.products.isNotEmpty() && activeStores.isNotEmpty(),
-                      shape = RoundedCornerShape(12.dp),
-                      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                      modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("inventory_transfer_btn"),
-                    ) {
-                      Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
-                      Spacer(Modifier.width(6.dp))
-                      Text(
-                        text = "Transferir mercancía",
-                        fontSize = 12.sp,
-                        lineHeight = 14.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                      )
-                    }
+                    Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Transferir", fontSize = 11.sp, maxLines = 1, softWrap = false)
                   }
                 }
               }
-            }
-          }
-
-          item {
-            OutlinedButton(
-              onClick = { showAvailableExportDialog = true },
-              enabled = state.config != null && availableStockCount > 0,
-              shape = RoundedCornerShape(12.dp),
-              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-              modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .testTag("inventory_export_available_button"),
-            ) {
-              Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(Modifier.width(8.dp))
-              Text(
-                text = "Exportar / imprimir disponible ($availableStockCount)",
-                fontSize = 12.sp,
-                lineHeight = 14.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-              )
             }
           }
 

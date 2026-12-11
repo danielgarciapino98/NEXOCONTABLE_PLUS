@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Replay
 import androidx.compose.material.icons.outlined.Share
@@ -783,6 +784,8 @@ fun SaleReturnDialog(
   shiftCashAvailableCents: Long,
   shiftTransferAvailableCents: Long,
   isBusy: Boolean,
+  showShiftBalanceWarning: Boolean = true,
+  onReloadItems: (() -> Unit)? = null,
   onDismiss: () -> Unit,
   onConfirmReturn: (List<SaleReturnLine>, PaymentMethod, String) -> Unit,
 ) {
@@ -793,12 +796,19 @@ fun SaleReturnDialog(
     saleWithItems.items.filter { it.remainingReturnableQuantity > 0.0001 }
   }
 
-  val qtyInputs = remember(saleWithItems.sale.id) {
+  val qtyInputs = remember(saleWithItems.sale.id, returnableItems.size) {
     mutableStateMapOf<Long, String>().apply {
-      returnableItems.forEach { put(it.id, "0") }
+      returnableItems.forEach { item ->
+        val defaultQty = if (returnableItems.size == 1 && item.remainingReturnableQuantity <= 1.0001) {
+          Formatters.formatQuantity(item.remainingReturnableQuantity)
+        } else {
+          "0"
+        }
+        put(item.id, defaultQty)
+      }
     }
   }
-  val restockFlags = remember(saleWithItems.sale.id) {
+  val restockFlags = remember(saleWithItems.sale.id, returnableItems.size) {
     mutableStateMapOf<Long, Boolean>().apply {
       returnableItems.forEach { put(it.id, true) }
     }
@@ -878,17 +888,51 @@ fun SaleReturnDialog(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          Text("Productos a devolver:", style = MaterialTheme.typography.labelLarge)
-          TextButton(
-            onClick = {
-              returnableItems.forEach { item ->
-                qtyInputs[item.id] = Formatters.formatQuantity(item.remainingReturnableQuantity)
-              }
-              errorText = null
-            },
-            modifier = Modifier.testTag("sale_return_all_button"),
+          Text("1. Qué productos devolver:", style = MaterialTheme.typography.labelLarge)
+          if (returnableItems.isNotEmpty()) {
+            TextButton(
+              onClick = {
+                returnableItems.forEach { item ->
+                  qtyInputs[item.id] = Formatters.formatQuantity(item.remainingReturnableQuantity)
+                }
+                errorText = null
+              },
+              modifier = Modifier.testTag("sale_return_all_button"),
+            ) {
+              Text("Devolver todo", fontSize = 12.sp)
+            }
+          }
+        }
+
+        if (returnableItems.isEmpty()) {
+          Surface(
+            shape = MaterialTheme.shapes.small,
+            color = if (s.isFullyReturned) MaterialTheme.colorScheme.surfaceVariant else nexo.warningContainer,
+            modifier = Modifier.fillMaxWidth(),
           ) {
-            Text("Devolver todo")
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Text(
+                text = if (s.isFullyReturned) {
+                  "Todos los productos de esta venta ya fueron devueltos."
+                } else {
+                  "Esta venta no tiene líneas de productos cargadas todavía."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              if (!s.isFullyReturned && onReloadItems != null && s.id > 0L) {
+                OutlinedButton(
+                  onClick = onReloadItems,
+                  enabled = !isBusy,
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                  modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("sale_return_reload_items"),
+                ) {
+                  Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(Modifier.width(6.dp))
+                  Text("Cargar productos de la venta", fontSize = 12.sp)
+                }
+              }
+            }
           }
         }
 
@@ -900,20 +944,51 @@ fun SaleReturnDialog(
 
           Card(
             shape = MaterialTheme.shapes.small,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
-            border = BorderStroke(1.dp, nexo.cardBorder),
+            colors = CardDefaults.cardColors(
+              containerColor = if (curQty > 0.0001) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+              } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+              },
+            ),
+            border = BorderStroke(
+              width = 1.dp,
+              color = if (curQty > 0.0001) MaterialTheme.colorScheme.primary else nexo.cardBorder,
+            ),
           ) {
             Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-              Text(item.productNameSnapshot, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = item.productNameSnapshot.ifBlank { item.productCodeSnapshot.ifBlank { "Producto" } },
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.SemiBold,
+                  modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                  onClick = {
+                    val isFull = abs(curQty - maxQty) < 0.0001
+                    qtyInputs[item.id] = if (isFull) "0" else Formatters.formatQuantity(maxQty)
+                    errorText = null
+                  },
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                  modifier = Modifier.testTag("sale_return_item_all_${item.id}"),
+                ) {
+                  Text(if (abs(curQty - maxQty) < 0.0001) "Quitar" else "Todo", fontSize = 11.sp)
+                }
+              }
               Text(
-                text = "Disponible p/ devolver: ${Formatters.formatQuantity(maxQty)} • Precio u.: ${Formatters.formatMoney(item.unitPriceCents, sym)}",
+                text = "Disponible: ${Formatters.formatQuantity(maxQty)} • Precio u.: ${Formatters.formatMoney(item.unitPriceCents, sym)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
               Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
               ) {
                 IconButton(
                   onClick = {
@@ -921,12 +996,12 @@ fun SaleReturnDialog(
                     qtyInputs[item.id] = Formatters.formatQuantity(next)
                     errorText = null
                   },
-                  modifier = Modifier.size(36.dp),
+                  modifier = Modifier.size(48.dp),
                 ) { Icon(Icons.Outlined.Remove, contentDescription = "Restar") }
                 OutlinedTextField(
                   value = curStr,
                   onValueChange = { qtyInputs[item.id] = it; errorText = null },
-                  label = { Text("Cant.") },
+                  label = { Text("Cant.", fontSize = 11.sp) },
                   keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                   singleLine = true,
                   modifier = Modifier.weight(1f).testTag("sale_return_qty_${item.id}"),
@@ -937,34 +1012,49 @@ fun SaleReturnDialog(
                     qtyInputs[item.id] = Formatters.formatQuantity(next)
                     errorText = null
                   },
-                  modifier = Modifier.size(36.dp),
+                  modifier = Modifier.size(48.dp),
                 ) { Icon(Icons.Outlined.Add, contentDescription = "Sumar") }
               }
-              if (curQty > 0.0001) {
-                Row(
-                  modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                  horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                  FilterChip(
-                    selected = restock,
-                    onClick = { restockFlags[item.id] = true },
-                    label = { Text("Vuelve al stock") },
-                    modifier = Modifier.testTag("sale_return_restock_${item.id}"),
-                  )
-                  FilterChip(
-                    selected = !restock,
-                    onClick = { restockFlags[item.id] = false },
-                    label = { Text("Defectuosa (no vuelve)") },
-                    modifier = Modifier.testTag("sale_return_defective_${item.id}"),
-                  )
-                }
+              Text(
+                text = "Destino de la mercancía:",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                FilterChip(
+                  selected = restock,
+                  onClick = {
+                    restockFlags[item.id] = true
+                    if (curQty <= 0.0001 && maxQty > 0.0001) {
+                      qtyInputs[item.id] = Formatters.formatQuantity(minOf(1.0, maxQty))
+                    }
+                    errorText = null
+                  },
+                  label = { Text("Vuelve al stock", fontSize = 11.sp, maxLines = 1) },
+                  modifier = Modifier.testTag("sale_return_restock_${item.id}"),
+                )
+                FilterChip(
+                  selected = !restock,
+                  onClick = {
+                    restockFlags[item.id] = false
+                    if (curQty <= 0.0001 && maxQty > 0.0001) {
+                      qtyInputs[item.id] = Formatters.formatQuantity(minOf(1.0, maxQty))
+                    }
+                    errorText = null
+                  },
+                  label = { Text("Defectuosa (no vuelve)", fontSize = 11.sp, maxLines = 1) },
+                  modifier = Modifier.testTag("sale_return_defective_${item.id}"),
+                )
               }
             }
           }
         }
 
         HorizontalDivider()
-        Text("Canal del reembolso:", style = MaterialTheme.typography.labelLarge)
+        Text("2. Cómo reembolsar el dinero:", style = MaterialTheme.typography.labelLarge)
         Row(
           modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -986,7 +1076,7 @@ fun SaleReturnDialog(
           color = nexo.loss,
         )
 
-        if (isShiftOpen && estimatedRefundCents > 0L && ownerOverflow > 0L) {
+        if (showShiftBalanceWarning && isShiftOpen && estimatedRefundCents > 0L && ownerOverflow > 0L) {
           Surface(
             shape = MaterialTheme.shapes.small,
             color = nexo.warningContainer,
@@ -1026,6 +1116,10 @@ fun SaleReturnDialog(
             errorText = "Abre un turno antes de confirmar la devolución."
             return@Button
           }
+          if (returnableItems.isEmpty()) {
+            errorText = "No hay productos disponibles para devolver en esta venta."
+            return@Button
+          }
           val lines = mutableListOf<SaleReturnLine>()
           for (item in returnableItems) {
             val raw = qtyInputs[item.id] ?: "0"
@@ -1052,7 +1146,7 @@ fun SaleReturnDialog(
           }
           onConfirmReturn(lines, refundMethod, reasonInput)
         },
-        enabled = !isBusy && isShiftOpen && s.id >= 0L,
+        enabled = !isBusy && isShiftOpen && s.id >= 0L && returnableItems.isNotEmpty(),
         modifier = Modifier.testTag("sale_return_confirm_button"),
       ) {
         Text("Confirmar devolución", fontSize = 12.sp, maxLines = 1)

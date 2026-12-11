@@ -1180,6 +1180,23 @@ class NexoApiClient(
     }
   }
 
+  suspend fun getSaleById(baseUrl: String, token: String, saleId: Long): Result<ServerSaleDto?> = withContext(Dispatchers.IO) {
+    runCatching {
+      val paths = listOf("/sales/$saleId", "/api/sales/$saleId")
+      var lastErr: ApiHttpException? = null
+      for (path in paths) {
+        try {
+          val raw = execute("GET", baseUrl, path, token = token, bodyJson = null)
+          return@runCatching ServerJsonParser.parseSaleDetail(raw)
+        } catch (err: ApiHttpException) {
+          lastErr = err
+          if (err.statusCode != 404 && err.statusCode != 405) throw err
+        }
+      }
+      throw (lastErr ?: ApiHttpException(404, "Detalle de venta no disponible"))
+    }
+  }
+
   suspend fun postExpenseRaw(baseUrl: String, token: String, payloadJson: String): Result<Long> = withContext(Dispatchers.IO) {
     runCatching {
       val raw = execute("POST", baseUrl, "/expenses", token = token, bodyJson = payloadJson)

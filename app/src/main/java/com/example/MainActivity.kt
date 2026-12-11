@@ -580,6 +580,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onShareReceiptPdf = viewModel::shareReceiptPdf,
                     onPrintReceiptPdf = viewModel::printReceiptPdf,
                     onPrintTicket = viewModel::printTicket,
+                    onReloadSaleDetail = viewModel::reloadSaleDetail,
                     onBarcodeNotFoundCreateProduct = { code ->
                       if (!auth.isSeller) {
                         externalNewProductCode = code
@@ -791,6 +792,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                       onPrintTicket = viewModel::printShiftTicket,
                       onSharePdf = viewModel::shareShiftPdf,
                       onCloseCurrentStoreShift = viewModel::closeCurrentStoreShift,
+                      onCloseAndAuditStoreShift = viewModel::closeCurrentStoreShiftAndAudit,
                       onLoadShiftAuditPreview = viewModel::loadShiftAuditPreview,
                       onFinalizeShiftCount = viewModel::finalizeShiftCount,
                       onSyncNow = viewModel::syncNow,

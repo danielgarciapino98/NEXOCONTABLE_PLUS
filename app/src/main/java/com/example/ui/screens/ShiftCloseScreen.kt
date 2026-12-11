@@ -169,6 +169,7 @@ fun ShiftCloseScreen(
   onPrintTicket: (Long) -> Unit,
   onSharePdf: (Long) -> Unit,
   onCloseCurrentStoreShift: (shiftId: Long, notes: String, onDone: () -> Unit) -> Unit = { _, _, cb -> cb() },
+  onCloseAndAuditStoreShift: (shiftId: Long, notes: String, onLoaded: (ServerShiftAuditPreviewDto) -> Unit) -> Unit = { _, _, _ -> },
   onLoadShiftAuditPreview: (shiftId: Long, onLoaded: (ServerShiftAuditPreviewDto) -> Unit) -> Unit = { _, _ -> },
   onFinalizeShiftCount: (
     shiftId: Long,
@@ -210,6 +211,7 @@ fun ShiftCloseScreen(
       onScanResult = onScanResult,
       onBack = onBack,
       onCloseCurrentStoreShift = onCloseCurrentStoreShift,
+      onCloseAndAuditStoreShift = onCloseAndAuditStoreShift,
       onLoadShiftAuditPreview = onLoadShiftAuditPreview,
       onFinalizeShiftCount = onFinalizeShiftCount,
       onReopenServerShift = onReopenServerShift,
@@ -1497,6 +1499,7 @@ private fun ServerShiftClosingScreen(
   onScanResult: (String) -> Unit,
   onBack: () -> Unit,
   onCloseCurrentStoreShift: (shiftId: Long, notes: String, onDone: () -> Unit) -> Unit,
+  onCloseAndAuditStoreShift: (shiftId: Long, notes: String, onLoaded: (ServerShiftAuditPreviewDto) -> Unit) -> Unit,
   onLoadShiftAuditPreview: (shiftId: Long, onLoaded: (ServerShiftAuditPreviewDto) -> Unit) -> Unit,
   onFinalizeShiftCount: (
     shiftId: Long,
@@ -2261,11 +2264,32 @@ private fun ServerShiftClosingScreen(
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
   ) { innerPadding ->
     if (state.canAuditClosing) {
-      val shifts = (state.pendingClosings?.shifts ?: state.currentCycle?.storeShifts.orEmpty())
+      val shifts = remember(state.pendingClosings, state.currentCycle, state.stores, state.currentStoreShift) {
+        val byId = linkedMapOf<Long, ServerStoreShiftDto>()
+        state.pendingClosings?.shifts.orEmpty().forEach { byId[it.id] = it }
+        state.currentCycle?.storeShifts.orEmpty().forEach { sh ->
+          if (sh.id !in byId) byId[sh.id] = sh
+        }
+        state.currentStoreShift?.let { cur ->
+          if (cur.id > 0L && cur.id !in byId) byId[cur.id] = cur
+        }
+        state.stores.filter { it.isActive && it.openShiftId != null && it.openShiftId > 0L }.forEach { st ->
+          val sid = st.openShiftId!!
+          if (sid !in byId) {
+            byId[sid] = ServerStoreShiftDto(
+              id = sid,
+              storeId = st.id,
+              storeName = st.name,
+              status = st.openShiftStatus ?: "OPEN",
+            )
+          }
+        }
+        byId.values.toList()
+      }
       LazyColumn(
         modifier = Modifier.fillMaxSize().padding(innerPadding),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         if (shifts.isEmpty()) {
           item {
@@ -2277,13 +2301,15 @@ private fun ServerShiftClosingScreen(
           }
         } else {
           items(shifts, key = { "pending_shift_${it.id}" }) { sh ->
-            val canCount = sh.status == "WAITING_COUNT"
+            val statusUp = sh.status.uppercase()
+            val canCount = statusUp == "WAITING_COUNT"
+            val isOpenShift = statusUp == "OPEN" || statusUp == "CLOSING_GRACE"
             Card(
               shape = MaterialTheme.shapes.medium,
               colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
               border = BorderStroke(1.dp, nexo.cardBorder),
             ) {
-              Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                   modifier = Modifier.fillMaxWidth(),
                   horizontalArrangement = Arrangement.SpaceBetween,
@@ -2300,8 +2326,8 @@ private fun ServerShiftClosingScreen(
                   }
                   StatusPill(
                     text = ServerUiLabels.shiftStatusSpanish(sh.status),
-                    color = if (canCount) nexo.warning else if (sh.status == "COUNTED") nexo.profit else nexo.mediumBlue,
-                    containerColor = if (canCount) nexo.warningContainer else if (sh.status == "COUNTED") nexo.profitContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    color = if (canCount) nexo.warning else if (statusUp == "COUNTED") nexo.profit else nexo.mediumBlue,
+                    containerColor = if (canCount) nexo.warningContainer else if (statusUp == "COUNTED") nexo.profitContainer else MaterialTheme.colorScheme.surfaceVariant,
                   )
                 }
                 Text(
@@ -2317,57 +2343,90 @@ private fun ServerShiftClosingScreen(
                   )
                 }
                 if (canCount) {
-                  Button(
-                    onClick = { onLoadShiftAuditPreview(sh.id) { loaded -> selectedAudit = loaded } },
-                    enabled = !isBusy,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("audit_open_store_${sh.id}"),
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                   ) {
-                    Text("Contar efectivo e inventario", fontSize = 12.sp, maxLines = 2, textAlign = TextAlign.Center)
+                    Button(
+                      onClick = { onLoadShiftAuditPreview(sh.id) { loaded -> selectedAudit = loaded } },
+                      enabled = !isBusy,
+                      contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                      modifier = Modifier.weight(1.4f).heightIn(min = 48.dp).testTag("audit_open_store_${sh.id}"),
+                    ) {
+                      Text("Contar y cuadrar", fontSize = 12.sp, maxLines = 1, textAlign = TextAlign.Center)
+                    }
+                    OutlinedButton(
+                      onClick = {
+                        reopenNotes = ""
+                        pendingReopenShift = sh
+                      },
+                      enabled = !isBusy,
+                      contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                      modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("audit_reopen_shift_${sh.id}"),
+                    ) {
+                      Text("Reabrir", fontSize = 12.sp, maxLines = 1)
+                    }
                   }
-                  OutlinedButton(
-                    onClick = {
-                      reopenNotes = ""
-                      pendingReopenShift = sh
-                    },
-                    enabled = !isBusy,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("audit_reopen_shift_${sh.id}"),
+                } else if (statusUp == "COUNTED") {
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                   ) {
-                    Text("Reabrir turno", fontSize = 12.sp, maxLines = 1)
+                    OutlinedButton(
+                      onClick = {
+                        btController.requestOrRun {
+                          onPrintClosedServerShiftTicket(sh)
+                        }
+                      },
+                      enabled = !isBusy,
+                      contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                      modifier = Modifier.weight(1.4f).heightIn(min = 48.dp).testTag("audit_print_counted_${sh.id}"),
+                    ) {
+                      Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                      Spacer(Modifier.width(6.dp))
+                      Text("Imprimir ticket", fontSize = 12.sp, maxLines = 1, textAlign = TextAlign.Center)
+                    }
+                    OutlinedButton(
+                      onClick = {
+                        reopenNotes = ""
+                        pendingReopenShift = sh
+                      },
+                      enabled = !isBusy,
+                      contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                      modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("audit_reopen_shift_${sh.id}"),
+                    ) {
+                      Text("Reabrir", fontSize = 12.sp, maxLines = 1)
+                    }
                   }
-                } else if (sh.status == "COUNTED") {
-                  OutlinedButton(
-                    onClick = {
-                      btController.requestOrRun {
-                        onPrintClosedServerShiftTicket(sh)
-                      }
-                    },
-                    enabled = !isBusy,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("audit_print_counted_${sh.id}"),
-                  ) {
-                    Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Imprimir ticket de cierre", fontSize = 12.sp, maxLines = 2, textAlign = TextAlign.Center)
-                  }
-                  OutlinedButton(
-                    onClick = {
-                      reopenNotes = ""
-                      pendingReopenShift = sh
-                    },
-                    enabled = !isBusy,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("audit_reopen_shift_${sh.id}"),
-                  ) {
-                    Text("Reabrir turno", fontSize = 12.sp, maxLines = 1)
-                  }
-                } else if (sh.status == "OPEN" || sh.status == "CLOSING_GRACE") {
+                } else if (isOpenShift) {
                   Text(
-                    text = "Esperando que la tienda cierre sus ventas pendientes.",
+                    text = "Turno activo. Puedes cerrarlo ahora para pasar al conteo físico.",
                     style = MaterialTheme.typography.labelSmall,
-                    color = nexo.warning,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    Button(
+                      onClick = {
+                        onCloseAndAuditStoreShift(sh.id, "") { loaded -> selectedAudit = loaded }
+                      },
+                      enabled = !isBusy,
+                      contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                      modifier = Modifier.weight(1.35f).heightIn(min = 48.dp).testTag("audit_close_and_count_${sh.id}"),
+                    ) {
+                      Text("Cerrar y contar", fontSize = 12.sp, maxLines = 1, textAlign = TextAlign.Center)
+                    }
+                    OutlinedButton(
+                      onClick = { onCloseCurrentStoreShift(sh.id, "") {} },
+                      enabled = !isBusy,
+                      contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                      modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("audit_close_only_${sh.id}"),
+                    ) {
+                      Text("Solo cerrar", fontSize = 12.sp, maxLines = 1, textAlign = TextAlign.Center)
+                    }
+                  }
                 }
               }
             }
@@ -2418,6 +2477,19 @@ private fun ServerShiftClosingScreen(
       }
     } else {
       val currentShift = state.currentStoreShift
+        ?: state.currentCycle?.storeShifts?.firstOrNull { sh ->
+          sh.status.uppercase() in setOf("OPEN", "CLOSING_GRACE") &&
+            (state.activeStore == null || sh.storeId == state.activeStore?.id)
+        }
+        ?: state.activeStore?.let { st ->
+          val sid = st.openShiftId
+          val stStatus = st.openShiftStatus?.uppercase()
+          if (sid != null && sid > 0L && stStatus in setOf("OPEN", "CLOSING_GRACE")) {
+            ServerStoreShiftDto(id = sid, storeId = st.id, storeName = st.name, status = stStatus ?: "OPEN")
+          } else {
+            null
+          }
+        }
       var sellerNotes by remember { mutableStateOf("") }
       Column(
         modifier = Modifier

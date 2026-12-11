@@ -1295,94 +1295,145 @@ object ServerJsonParser {
     return buildList {
       for (i in 0 until arr.length()) {
         val obj = arr.optJSONObject(i) ?: continue
-        val saleId = jsonLongOrNull(obj, "id") ?: jsonLongOrNull(obj, "sale_id") ?: continue
-        val itemsArr = obj.optJSONArray("items") ?: obj.optJSONArray("sale_items")
-        val parsedItems = if (itemsArr != null) {
-          buildList {
-            for (j in 0 until itemsArr.length()) {
-              val it = itemsArr.optJSONObject(j) ?: continue
-              val pid = jsonLongOrNull(it, "product_id") ?: jsonLongOrNull(it, "productId") ?: continue
-              add(
-                ServerSaleItemDto(
-                  id = it.optLong("id", 0L),
-                  saleId = saleId,
-                  productId = pid,
-                  productCodeSnapshot = cleanOptionalString(
-                    it,
-                    "productCodeSnapshot",
-                    "product_code_snapshot",
-                    "code",
-                    "product_code",
-                  ).orEmpty(),
-                  productNameSnapshot = cleanOptionalString(
-                    it,
-                    "productNameSnapshot",
-                    "product_name_snapshot",
-                    "name",
-                    "product_name",
-                  ).orEmpty(),
-                  quantity = it.optDouble("quantity", 0.0),
-                  unitPriceCents = jsonLongOrNull(it, "unitPriceCents") ?: it.optLong("unit_price_cents", 0L),
-                  unitCostCents = jsonLongOrNull(it, "unitCostCents") ?: it.optLong("unit_cost_cents", 0L),
-                  lineTotalCents = jsonLongOrNull(it, "lineTotalCents") ?: it.optLong("line_total_cents", 0L),
-                  lineCostCents = jsonLongOrNull(it, "lineCostCents") ?: it.optLong("line_cost_cents", 0L),
-                  returnedQuantity = it.optDouble("returnedQuantity", it.optDouble("returned_quantity", 0.0)),
-                )
-              )
-            }
-          }
-        } else emptyList()
-        val rawMethod = cleanOptionalString(obj, "paymentMethod", "payment_method") ?: "Efectivo"
-        val normalizedMethod = when (rawMethod.trim().uppercase()) {
-          "CASH", "EFECTIVO" -> "Efectivo"
-          "TRANSFERMOVIL", "TRANSFERMÓVIL", "TRANSFER", "TRANSFERENCIA", "TARJETA", "CARD" -> "Transfermóvil"
-          else -> rawMethod
-        }
-        add(
-          ServerSaleDto(
-            id = saleId,
-            receiptNumber = cleanOptionalString(obj, "receiptNumber", "receipt_number").orEmpty(),
-            clientOperationId = cleanOptionalString(obj, "clientOperationId", "client_operation_id", "operation_id")
-              ?: "srv-sale-$saleId",
-            customerName = cleanOptionalString(obj, "customerName", "customer_name").orEmpty(),
-            currencyCode = cleanOptionalString(obj, "currencyCode", "currency_code") ?: "CUP",
-            currencySymbol = cleanOptionalString(obj, "currencySymbol", "currency_symbol") ?: "CUP ",
-            subtotalCents = jsonLongOrNull(obj, "subtotalCents") ?: obj.optLong("subtotal_cents", 0L),
-            discountCents = jsonLongOrNull(obj, "discountCents") ?: obj.optLong("discount_cents", 0L),
-            totalCents = jsonLongOrNull(obj, "totalCents") ?: obj.optLong("total_cents", 0L),
-            totalCostCents = jsonLongOrNull(obj, "totalCostCents") ?: obj.optLong("total_cost_cents", 0L),
-            grossProfitCents = jsonLongOrNull(obj, "grossProfitCents") ?: obj.optLong("gross_profit_cents", 0L),
-            paymentMethod = normalizedMethod,
-            paymentAccountId = jsonLongOrNull(obj, "paymentAccountId") ?: jsonLongOrNull(obj, "payment_account_id"),
-            paymentAccountLabel = cleanOptionalString(obj, "paymentAccountLabel", "payment_account_label").orEmpty(),
-            amountPaidCents = jsonLongOrNull(obj, "amountPaidCents") ?: obj.optLong("amount_paid_cents", 0L),
-            changeCents = jsonLongOrNull(obj, "changeCents") ?: obj.optLong("change_cents", 0L),
-            notes = cleanOptionalString(obj, "notes").orEmpty(),
-            performedBy = cleanOptionalString(
-              obj,
-              "performedBy",
-              "performed_by",
-              "attended_by",
-              "seller_username",
-              "username",
-            ).orEmpty(),
-            timestamp = jsonLongOrNull(obj, "timestamp")
-              ?: jsonLongOrNull(obj, "created_at")
-              ?: jsonLongOrNull(obj, "createdAt")
-              ?: 0L,
-            shiftId = jsonLongOrNull(obj, "shiftId")
-              ?: jsonLongOrNull(obj, "store_shift_id")
-              ?: jsonLongOrNull(obj, "shift_id"),
-            returnedCents = jsonLongOrNull(obj, "returnedCents") ?: obj.optLong("returned_cents", 0L),
-            returnedCostCents = jsonLongOrNull(obj, "returnedCostCents") ?: obj.optLong("returned_cost_cents", 0L),
-            returnNotes = cleanOptionalString(obj, "returnNotes", "return_notes").orEmpty(),
-            storeId = jsonLongOrNull(obj, "storeId") ?: jsonLongOrNull(obj, "store_id"),
-            sellerUserId = jsonLongOrNull(obj, "sellerUserId") ?: jsonLongOrNull(obj, "seller_user_id"),
-            items = parsedItems,
-          )
-        )
+        parseSaleObject(obj)?.let(::add)
       }
     }
+  }
+
+  fun parseSaleDetail(json: String): ServerSaleDto? {
+    val trimmed = json.trim()
+    if (trimmed.isEmpty() || trimmed == "null" || trimmed == "{}") return null
+    val root = JSONObject(trimmed)
+    val saleObj = root.optJSONObject("sale") ?: root.optJSONObject("data") ?: root
+    val rootItems = root.optJSONArray("items") ?: root.optJSONArray("sale_items") ?: root.optJSONArray("lines")
+    val parsed = parseSaleObject(saleObj) ?: return null
+    return if (parsed.items.isEmpty() && rootItems != null && rootItems.length() > 0) {
+      parsed.copy(items = parseSaleItemsArray(parsed.id, rootItems))
+    } else {
+      parsed
+    }
+  }
+
+  private fun parseSaleItemsArray(saleId: Long, itemsArr: JSONArray): List<ServerSaleItemDto> = buildList {
+    for (j in 0 until itemsArr.length()) {
+      val it = itemsArr.optJSONObject(j) ?: continue
+      val pid = jsonLongOrNull(it, "product_id")
+        ?: jsonLongOrNull(it, "productId")
+        ?: jsonLongOrNull(it, "id_product")
+        ?: 0L
+      val itemId = jsonLongOrNull(it, "id") ?: jsonLongOrNull(it, "sale_item_id") ?: 0L
+      val codeSnap = cleanOptionalString(
+        it,
+        "productCodeSnapshot",
+        "product_code_snapshot",
+        "code",
+        "product_code",
+      ).orEmpty()
+      val nameSnap = cleanOptionalString(
+        it,
+        "productNameSnapshot",
+        "product_name_snapshot",
+        "name",
+        "product_name",
+      ).orEmpty()
+      if (pid <= 0L && codeSnap.isBlank() && nameSnap.isBlank() && itemId <= 0L) continue
+      val qty = it.optDouble("quantity", it.optDouble("qty", 0.0))
+      val retQty = it.optDouble(
+        "returnedQuantity",
+        it.optDouble("returned_quantity", it.optDouble("qty_returned", 0.0)),
+      )
+      val unitPrice = jsonLongOrNull(it, "unitPriceCents")
+        ?: jsonLongOrNull(it, "unit_price_cents")
+        ?: jsonLongOrNull(it, "price_cents")
+        ?: 0L
+      val unitCost = jsonLongOrNull(it, "unitCostCents")
+        ?: jsonLongOrNull(it, "unit_cost_cents")
+        ?: jsonLongOrNull(it, "cost_cents")
+        ?: 0L
+      val lineTotal = jsonLongOrNull(it, "lineTotalCents")
+        ?: jsonLongOrNull(it, "line_total_cents")
+        ?: jsonLongOrNull(it, "total_cents")
+        ?: kotlin.math.round(unitPrice * qty).toLong()
+      val lineCost = jsonLongOrNull(it, "lineCostCents")
+        ?: jsonLongOrNull(it, "line_cost_cents")
+        ?: jsonLongOrNull(it, "cost_total_cents")
+        ?: kotlin.math.round(unitCost * qty).toLong()
+      add(
+        ServerSaleItemDto(
+          id = itemId,
+          saleId = saleId,
+          productId = pid,
+          productCodeSnapshot = codeSnap,
+          productNameSnapshot = nameSnap.ifBlank { codeSnap.ifBlank { "Producto #$pid" } },
+          quantity = qty,
+          unitPriceCents = unitPrice,
+          unitCostCents = unitCost,
+          lineTotalCents = lineTotal,
+          lineCostCents = lineCost,
+          returnedQuantity = retQty,
+        )
+      )
+    }
+  }
+
+  private fun parseSaleObject(obj: JSONObject): ServerSaleDto? {
+    val saleId = jsonLongOrNull(obj, "id") ?: jsonLongOrNull(obj, "sale_id") ?: return null
+    val itemsArr = obj.optJSONArray("items")
+      ?: obj.optJSONArray("sale_items")
+      ?: obj.optJSONArray("lines")
+      ?: obj.optJSONArray("saleLines")
+      ?: obj.optJSONArray("details")
+      ?: obj.optJSONArray("products")
+    val parsedItems = if (itemsArr != null) parseSaleItemsArray(saleId, itemsArr) else emptyList()
+    val rawMethod = cleanOptionalString(obj, "paymentMethod", "payment_method") ?: "Efectivo"
+    val normalizedMethod = when (rawMethod.trim().uppercase()) {
+      "CASH", "EFECTIVO" -> "Efectivo"
+      "TRANSFERMOVIL", "TRANSFERMÓVIL", "TRANSFER", "TRANSFERENCIA", "TARJETA", "CARD" -> "Transfermóvil"
+      else -> rawMethod
+    }
+    return ServerSaleDto(
+      id = saleId,
+      receiptNumber = cleanOptionalString(obj, "receiptNumber", "receipt_number").orEmpty(),
+      clientOperationId = cleanOptionalString(obj, "clientOperationId", "client_operation_id", "operation_id")
+        ?: "srv-sale-$saleId",
+      customerName = cleanOptionalString(obj, "customerName", "customer_name").orEmpty(),
+      currencyCode = cleanOptionalString(obj, "currencyCode", "currency_code") ?: "CUP",
+      currencySymbol = cleanOptionalString(obj, "currencySymbol", "currency_symbol") ?: "CUP ",
+      subtotalCents = jsonLongOrNull(obj, "subtotalCents") ?: obj.optLong("subtotal_cents", 0L),
+      discountCents = jsonLongOrNull(obj, "discountCents") ?: obj.optLong("discount_cents", 0L),
+      totalCents = jsonLongOrNull(obj, "totalCents") ?: obj.optLong("total_cents", 0L),
+      totalCostCents = jsonLongOrNull(obj, "totalCostCents") ?: obj.optLong("total_cost_cents", 0L),
+      grossProfitCents = jsonLongOrNull(obj, "grossProfitCents") ?: obj.optLong("gross_profit_cents", 0L),
+      paymentMethod = normalizedMethod,
+      paymentAccountId = jsonLongOrNull(obj, "paymentAccountId") ?: jsonLongOrNull(obj, "payment_account_id"),
+      paymentAccountLabel = cleanOptionalString(obj, "paymentAccountLabel", "payment_account_label").orEmpty(),
+      amountPaidCents = jsonLongOrNull(obj, "amountPaidCents") ?: obj.optLong("amount_paid_cents", 0L),
+      changeCents = jsonLongOrNull(obj, "changeCents") ?: obj.optLong("change_cents", 0L),
+      notes = cleanOptionalString(obj, "notes").orEmpty(),
+      performedBy = cleanOptionalString(
+        obj,
+        "performedBy",
+        "performed_by",
+        "attended_by",
+        "seller_username",
+        "username",
+      ).orEmpty(),
+      timestamp = jsonLongOrNull(obj, "timestamp")
+        ?: jsonLongOrNull(obj, "created_at")
+        ?: jsonLongOrNull(obj, "createdAt")
+        ?: 0L,
+      shiftId = jsonLongOrNull(obj, "shiftId")
+        ?: jsonLongOrNull(obj, "store_shift_id")
+        ?: jsonLongOrNull(obj, "shift_id"),
+      returnedCents = jsonLongOrNull(obj, "returnedCents") ?: obj.optLong("returned_cents", 0L),
+      returnedCostCents = jsonLongOrNull(obj, "returnedCostCents") ?: obj.optLong("returned_cost_cents", 0L),
+      returnNotes = cleanOptionalString(obj, "returnNotes", "return_notes").orEmpty(),
+      storeId = jsonLongOrNull(obj, "storeId")
+        ?: jsonLongOrNull(obj, "store_id")
+        ?: obj.optJSONObject("store")?.let { jsonLongOrNull(it, "id") },
+      sellerUserId = jsonLongOrNull(obj, "sellerUserId") ?: jsonLongOrNull(obj, "seller_user_id"),
+      items = parsedItems,
+    )
   }
 
   fun parseExpenses(json: String): List<ServerExpenseDto> {

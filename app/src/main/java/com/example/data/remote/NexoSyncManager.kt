@@ -597,9 +597,10 @@ class NexoSyncManager(
 
       // 6. Sales & Expenses (NEVER for WAREHOUSE)
       if (isOwner || isSeller || isAccountant) {
-        apiClient.getSales(cfg.serverBaseUrl, cfg.authToken).onSuccess {
-          _serverSales.value = it
-          repository.replaceSyncedSales(it)
+        apiClient.getSales(cfg.serverBaseUrl, cfg.authToken).onSuccess { freshSales ->
+          val merged = mergeCachedSaleItems(freshSales, _serverSales.value)
+          _serverSales.value = merged
+          repository.replaceSyncedSales(merged)
         }
         apiClient.getExpenses(cfg.serverBaseUrl, cfg.authToken).onSuccess {
           _serverExpenses.value = it
@@ -1761,9 +1762,10 @@ class NexoSyncManager(
           _storeInventoryByStoreId.value = nextInv
         }
       }
-      apiClient.getSales(cfg.serverBaseUrl, cfg.authToken).onSuccess {
-        _serverSales.value = it
-        repository.replaceSyncedSales(it)
+      apiClient.getSales(cfg.serverBaseUrl, cfg.authToken).onSuccess { freshSales ->
+        val merged = mergeCachedSaleItems(freshSales, _serverSales.value)
+        _serverSales.value = merged
+        repository.replaceSyncedSales(merged)
       }
       created to false
     } else {
@@ -1815,6 +1817,39 @@ class NexoSyncManager(
     saleItemIdsByProductId = saleItemIdsByProductId,
   )
 
+  suspend fun loadSaleDetail(saleId: Long): Result<ServerSaleDto?> = runCatching {
+    val cfg = serverPreferences.getConfig()
+    val detail = apiClient.getSaleById(cfg.serverBaseUrl, cfg.authToken, saleId).getOrThrow()
+    if (detail != null) {
+      val current = _serverSales.value.toMutableList()
+      val idx = current.indexOfFirst { it.id == detail.id }
+      if (idx >= 0) {
+        current[idx] = detail
+      } else {
+        current.add(0, detail)
+      }
+      _serverSales.value = current
+      repository.upsertSyncedSaleDetail(detail)
+    }
+    detail
+  }
+
+  private fun mergeCachedSaleItems(
+    incoming: List<ServerSaleDto>,
+    previous: List<ServerSaleDto>,
+  ): List<ServerSaleDto> {
+    if (previous.isEmpty()) return incoming
+    val prevById = previous.associateBy { it.id }
+    return incoming.map { s ->
+      val prev = prevById[s.id]
+      if (s.items.isEmpty() && prev != null && prev.items.isNotEmpty() && s.returnedCents == prev.returnedCents) {
+        s.copy(items = prev.items)
+      } else {
+        s
+      }
+    }
+  }
+
   suspend fun postSaleReturnWithRestock(
     saleId: Long,
     itemsWithRestock: List<Triple<Long, Double, Boolean>>,
@@ -1836,6 +1871,15 @@ class NexoSyncManager(
       storeId = storeId,
       saleItemIdsByProductId = saleItemIdsByProductId,
     ).getOrThrow()
+    apiClient.getSaleById(cfg.serverBaseUrl, cfg.authToken, saleId).onSuccess { detail ->
+      if (detail != null) {
+        val current = _serverSales.value.toMutableList()
+        val idx = current.indexOfFirst { it.id == detail.id }
+        if (idx >= 0) current[idx] = detail else current.add(0, detail)
+        _serverSales.value = current
+        repository.upsertSyncedSaleDetail(detail)
+      }
+    }
     pullAll()
   }
 

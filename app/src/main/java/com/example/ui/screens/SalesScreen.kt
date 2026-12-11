@@ -127,6 +127,7 @@ fun SalesScreen(
   onShareReceiptPdf: (SaleWithItems) -> Unit,
   onPrintReceiptPdf: (Context, SaleWithItems) -> Unit,
   onPrintTicket: (SaleWithItems) -> Unit,
+  onReloadSaleDetail: (Long, (SaleWithItems) -> Unit) -> Unit = { _, _ -> },
   onBarcodeNotFoundCreateProduct: (String) -> Unit = {},
   onMessage: (String) -> Unit = {},
   activeShift: WorkShiftEntity? = null,
@@ -911,30 +912,9 @@ fun SalesScreen(
     }
   }
 
-  lastCompletedSale?.let { sale ->
-    val attendedByLabel = remember(sale.sale.performedBy, state.users) {
-      val uname = sale.sale.performedBy.trim()
-      state.users.firstOrNull { it.username.equals(uname, ignoreCase = true) }
-        ?.displayName?.takeIf { it.isNotBlank() } ?: uname
-    }
-    SaleReceiptDialog(
-      saleWithItems = sale,
-      currencySymbol = sym,
-      dateFormat = df,
-      businessName = state.config?.businessName ?: "Nexo Contable Pro",
-      onDismiss = onDismissReceipt,
-      onSharePdf = { onShareReceiptPdf(sale) },
-      onPrintPdf = { onPrintReceiptPdf(context, sale) },
-      onPrintTicket = { showTicketPreview = true },
-      canRecordReturn = canWrite,
-      onRequestReturn = { returnDialogTarget = sale },
-      hideProfit = hideCosts,
-      attendedByLabel = attendedByLabel,
-    )
-  }
-
-  returnDialogTarget?.let { target ->
-    val saleStoreId = target.sale.id.let { sid ->
+  val activeReturnTarget = returnDialogTarget
+  if (activeReturnTarget != null) {
+    val saleStoreId = activeReturnTarget.sale.id.let { sid ->
       state.serverSales.firstOrNull { it.id == sid }?.storeId
     } ?: state.activeStore?.id
     val targetStoreShiftOpen = !state.isServerMode ||
@@ -944,19 +924,58 @@ fun SalesScreen(
       }) ||
       state.isOwner
     SaleReturnDialog(
-      saleWithItems = target,
+      saleWithItems = activeReturnTarget,
       currencySymbol = sym,
       isShiftOpen = targetStoreShiftOpen,
       shiftCashAvailableCents = shiftCashAvailableCents,
       shiftTransferAvailableCents = shiftTransferAvailableCents,
       isBusy = isBusy,
+      showShiftBalanceWarning = !state.isServerMode,
+      onReloadItems = if (state.isServerMode) {
+        {
+          onReloadSaleDetail(activeReturnTarget.sale.id) { updated ->
+            returnDialogTarget = updated
+          }
+        }
+      } else {
+        null
+      },
       onDismiss = { returnDialogTarget = null },
       onConfirmReturn = { lines, method, reason ->
-        onProcessSaleReturn(target.sale.id, lines, method, reason) {
+        onProcessSaleReturn(activeReturnTarget.sale.id, lines, method, reason) {
           returnDialogTarget = null
         }
       },
     )
+  } else {
+    lastCompletedSale?.let { sale ->
+      val attendedByLabel = remember(sale.sale.performedBy, state.users) {
+        val uname = sale.sale.performedBy.trim()
+        state.users.firstOrNull { it.username.equals(uname, ignoreCase = true) }
+          ?.displayName?.takeIf { it.isNotBlank() } ?: uname
+      }
+      SaleReceiptDialog(
+        saleWithItems = sale,
+        currencySymbol = sym,
+        dateFormat = df,
+        businessName = state.config?.businessName ?: "Nexo Contable Pro",
+        onDismiss = onDismissReceipt,
+        onSharePdf = { onShareReceiptPdf(sale) },
+        onPrintPdf = { onPrintReceiptPdf(context, sale) },
+        onPrintTicket = { showTicketPreview = true },
+        canRecordReturn = canWrite,
+        onRequestReturn = {
+          returnDialogTarget = sale
+          if (state.isServerMode && sale.items.isEmpty() && sale.sale.id > 0L) {
+            onReloadSaleDetail(sale.sale.id) { updated ->
+              returnDialogTarget = updated
+            }
+          }
+        },
+        hideProfit = hideCosts,
+        attendedByLabel = attendedByLabel,
+      )
+    }
   }
 
   if (showPartialCutDialog && activeShift != null && state.config != null) {

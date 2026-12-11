@@ -38,7 +38,6 @@ import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Lock
@@ -48,6 +47,7 @@ import androidx.compose.material.icons.outlined.PointOfSale
 import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ShoppingBag
+import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -187,6 +187,11 @@ fun DashboardScreen(
       active.filter { it.id in state.assignedStoreIds }
     } else {
       active
+    }
+  }
+  LaunchedEffect(visibleStores.size) {
+    if (visibleStores.size <= 1 && ownerScopeStoreId != null) {
+      ownerScopeStoreId = null
     }
   }
 
@@ -562,12 +567,31 @@ fun DashboardScreen(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).testTag("dashboard_active_user"),
               )
-              StatusPill(
-                text = roleLabel,
-                color = if (state.isSeller) Color(0xFF0F172A) else Color(0xFF064E3B),
-                containerColor = if (state.isSeller) Color(0xFFFDE68A) else nexo.profitContainer,
-                modifier = Modifier.testTag("dashboard_role_pill"),
-              )
+              Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                if (state.isServerMode) {
+                  val (statusText, statusColor, statusBg) = when (state.connectionStatus) {
+                    ServerConnectionStatus.ONLINE -> Triple("En línea", Color(0xFF064E3B), nexo.profitContainer)
+                    ServerConnectionStatus.CONNECTING -> Triple("Sincronizando...", nexo.navy, Color(0xFFDBEAFE))
+                    ServerConnectionStatus.RECONNECTING -> Triple("Reconectando", nexo.warning, nexo.warningContainer)
+                    ServerConnectionStatus.DISCONNECTED -> Triple("Sin conexión", nexo.loss, nexo.lossContainer)
+                  }
+                  StatusPill(
+                    text = statusText,
+                    color = statusColor,
+                    containerColor = statusBg,
+                    modifier = Modifier.testTag("dashboard_connection_status_pill"),
+                  )
+                }
+                StatusPill(
+                  text = roleLabel,
+                  color = if (state.isSeller) Color(0xFF0F172A) else Color(0xFF064E3B),
+                  containerColor = if (state.isSeller) Color(0xFFFDE68A) else nexo.profitContainer,
+                  modifier = Modifier.testTag("dashboard_role_pill"),
+                )
+              }
             }
           }
 
@@ -585,99 +609,364 @@ fun DashboardScreen(
       }
     }
 
-    // Server LAN Sync Status Card
-    if (state.isServerMode) {
+    // Compact alert bar ONLY when there are pending offline operations or a sync error
+    if (state.isServerMode && (state.pendingSyncCount > 0 || !state.lastSyncError.isNullOrBlank())) {
       item {
-        val (statusText, statusColor, statusBg) = when (state.connectionStatus) {
-          ServerConnectionStatus.ONLINE -> Triple("En línea", Color(0xFF064E3B), nexo.profitContainer)
-          ServerConnectionStatus.CONNECTING -> Triple("Sincronizando...", nexo.navy, Color(0xFFDBEAFE))
-          ServerConnectionStatus.RECONNECTING -> Triple("Reconectando", nexo.warning, nexo.warningContainer)
-          ServerConnectionStatus.DISCONNECTED -> Triple("Sin conexión", nexo.loss, nexo.lossContainer)
-        }
-        Card(
-          shape = MaterialTheme.shapes.medium,
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-          border = BorderStroke(1.dp, nexo.cardBorder),
+        Surface(
+          shape = MaterialTheme.shapes.small,
+          color = if (!state.lastSyncError.isNullOrBlank()) nexo.lossContainer else nexo.warningContainer,
+          border = BorderStroke(
+            width = 1.dp,
+            color = if (!state.lastSyncError.isNullOrBlank()) nexo.loss.copy(alpha = 0.4f) else nexo.warning.copy(alpha = 0.4f),
+          ),
           modifier = Modifier.fillMaxWidth().testTag("dashboard_server_sync_card"),
         ) {
-          Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Outlined.Dns, contentDescription = null, tint = nexo.mediumBlue, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Column {
-                  Text(
-                    text = "Servidor LAN conectado",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                  )
-                  Text(
-                    text = state.serverBaseUrl,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                }
-              }
-              StatusPill(text = statusText, color = statusColor, containerColor = statusBg)
-            }
-            if (state.pendingSyncCount > 0) {
-              Text(
-                text = "${state.pendingSyncCount} operación(es) pendientes de enviar al servidor.",
-                style = MaterialTheme.typography.labelSmall,
-                color = nexo.warning,
-                fontWeight = FontWeight.SemiBold,
-              )
-            }
-            if (!state.lastSyncError.isNullOrBlank()) {
-              Text(
-                text = state.lastSyncError,
-                style = MaterialTheme.typography.labelSmall,
-                color = nexo.loss,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-            state.serverOverview?.let { ov ->
-              Text(
-                text = "${ov.products} prod. • Almacén ${Formatters.formatQuantity(ov.warehouseUnits)} u. • Turnos activos: ${ov.openShifts}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-            Text(
-              text = "Actualización automática cada 12 s (datos y permisos)",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Sync,
+              contentDescription = null,
+              tint = if (!state.lastSyncError.isNullOrBlank()) nexo.loss else nexo.warning,
+              modifier = Modifier.size(18.dp),
             )
-            OutlinedButton(
+            Column(modifier = Modifier.weight(1f)) {
+              if (state.pendingSyncCount > 0) {
+                Text(
+                  text = "${state.pendingSyncCount} operación(es) pendientes de sincronizar",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = nexo.warning,
+                  fontWeight = FontWeight.SemiBold,
+                )
+              }
+              if (!state.lastSyncError.isNullOrBlank()) {
+                Text(
+                  text = state.lastSyncError,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = nexo.loss,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+            TextButton(
               onClick = onSyncNow,
               enabled = !state.isSyncing,
-              shape = RoundedCornerShape(12.dp),
-              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("dashboard_sync_now_button"),
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+              modifier = Modifier.testTag("dashboard_sync_now_button"),
             ) {
-              Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(Modifier.width(8.dp))
-              Text(
-                text = if (state.isSyncing) "Actualizando..." else "Actualizar ahora",
-                fontSize = 12.sp,
-                maxLines = 2,
-                textAlign = TextAlign.Center,
-              )
+              Text(if (state.isSyncing) "..." else "Reintentar", fontSize = 11.sp)
             }
           }
         }
       }
     }
 
-    // Compact Work Shift Card directly below top header
-    if (!state.isServerMode || !state.isAccountant) {
+    // Unified Shift / Store Section
+    if (state.isServerMode && state.isOwner) {
+      val activeStores = state.stores.filter { it.isActive }
+      val openStoresCount = activeStores.count { it.openShiftStatus?.uppercase() in setOf("OPEN", "CLOSING_GRACE") }
+      val closedStores = activeStores.filter {
+        it.openShiftStatus.isNullOrBlank() ||
+          it.openShiftStatus.equals("CLOSED", ignoreCase = true) ||
+          it.openShiftStatus.equals("COUNTED", ignoreCase = true)
+      }
+      val pendingCount = state.pendingClosings?.shifts?.count {
+        it.status.uppercase() in setOf("WAITING_COUNT", "CLOSING_GRACE", "OPEN")
+      } ?: openStoresCount
+
+      if (activeStores.size <= 1) {
+        val singleStore = activeStores.firstOrNull()
+        item {
+          if (singleStore == null) {
+            Card(
+              shape = MaterialTheme.shapes.medium,
+              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+              border = BorderStroke(1.dp, nexo.cardBorder),
+              modifier = Modifier.fillMaxWidth().testTag("dashboard_owner_stores_shifts_card"),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Text(
+                  text = "Crea una tienda para empezar a abrir turnos y vender.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.weight(1f),
+                )
+                Button(
+                  onClick = onNavigateToStoresSettings,
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                  modifier = Modifier.heightIn(min = 48.dp).testTag("dashboard_manage_stores_button"),
+                ) {
+                  Text("Tiendas", fontSize = 12.sp)
+                }
+              }
+            }
+          } else {
+            val statusUp = singleStore.openShiftStatus?.uppercase().orEmpty()
+            val isOpen = statusUp == "OPEN" || statusUp == "CLOSING_GRACE"
+            val isWaitingCount = statusUp == "WAITING_COUNT"
+            val matchingShift = state.currentStoreShift?.takeIf { it.storeId == singleStore.id }
+              ?: state.currentCycle?.storeShifts?.firstOrNull { it.storeId == singleStore.id && it.status.uppercase() in setOf("OPEN", "CLOSING_GRACE", "WAITING_COUNT") }
+            val pillLabel = if (singleStore.openShiftStatus.isNullOrBlank()) {
+              "Cerrado"
+            } else {
+              ServerUiLabels.shiftStatusSpanish(singleStore.openShiftStatus)
+            }
+            val pillFg = when {
+              statusUp == "CLOSING_GRACE" || isWaitingCount -> nexo.warning
+              isOpen -> nexo.profit
+              else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            val pillBg = when {
+              statusUp == "CLOSING_GRACE" || isWaitingCount -> nexo.warningContainer
+              isOpen -> nexo.profitContainer
+              else -> MaterialTheme.colorScheme.surface
+            }
+            Card(
+              shape = MaterialTheme.shapes.medium,
+              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+              modifier = Modifier.fillMaxWidth().testTag("dashboard_shift_card"),
+            ) {
+              Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      text = "Turno • ${singleStore.name}",
+                      style = MaterialTheme.typography.titleSmall,
+                      fontWeight = FontWeight.SemiBold,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                      text = buildString {
+                        append("Caja: ${Formatters.formatMoney(singleStore.currentBalanceCents, sym)}")
+                        if (matchingShift != null && isOpen) {
+                          append(" • Fondo: ${Formatters.formatMoney(matchingShift.openingCashCents, sym)}")
+                        }
+                      },
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                  StatusPill(text = pillLabel, color = pillFg, containerColor = pillBg)
+                }
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  when {
+                    isOpen -> {
+                      Button(
+                        onClick = {
+                          onSelectActiveStore(singleStore.id)
+                          onCloseShiftRequested()
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_close_shift_button"),
+                      ) {
+                        Text("Cerrar turno", fontSize = 12.sp, maxLines = 1)
+                      }
+                      OutlinedButton(
+                        onClick = {
+                          onSelectActiveStore(singleStore.id)
+                          onNavigateToSales()
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_sell_in_scoped_store"),
+                      ) {
+                        Icon(Icons.Outlined.PointOfSale, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Vender", fontSize = 12.sp, maxLines = 1)
+                      }
+                    }
+                    isWaitingCount -> {
+                      Button(
+                        onClick = onCloseShiftRequested,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_count_store_${singleStore.id}"),
+                      ) {
+                        Text("Contar y cuadrar turno", fontSize = 12.sp, maxLines = 1)
+                      }
+                    }
+                    else -> {
+                      Button(
+                        onClick = { showOpenShift = true },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_open_shift_button"),
+                      ) {
+                        Text("Abrir turno", fontSize = 12.sp, maxLines = 1)
+                      }
+                      if (pendingCount > 0) {
+                        OutlinedButton(
+                          onClick = onCloseShiftRequested,
+                          shape = RoundedCornerShape(10.dp),
+                          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                          modifier = Modifier.heightIn(min = 48.dp).testTag("dashboard_pending_counts_button"),
+                        ) {
+                          Text("Conteos ($pendingCount)", fontSize = 12.sp, maxLines = 1)
+                        }
+                      }
+                    }
+                  }
+                  IconButton(
+                    onClick = onNavigateToStoresSettings,
+                    modifier = Modifier.size(48.dp).testTag("dashboard_manage_stores_button"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Outlined.Storefront,
+                      contentDescription = "Gestionar tiendas",
+                      tint = nexo.mediumBlue,
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+      } else {
+        item {
+          Card(
+            shape = MaterialTheme.shapes.medium,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, nexo.cardBorder),
+            modifier = Modifier.fillMaxWidth().testTag("dashboard_owner_stores_shifts_card"),
+          ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text("Turnos de tiendas", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                StatusPill(
+                  text = "$openStoresCount/${activeStores.size} abiertas",
+                  color = if (openStoresCount > 0) nexo.profit else MaterialTheme.colorScheme.onSurfaceVariant,
+                  containerColor = if (openStoresCount > 0) nexo.profitContainer else MaterialTheme.colorScheme.surfaceVariant,
+                )
+              }
+              activeStores.forEach { st ->
+                val statusUp = st.openShiftStatus?.uppercase().orEmpty()
+                val isOpen = statusUp == "OPEN" || statusUp == "CLOSING_GRACE"
+                val isWaitingCount = statusUp == "WAITING_COUNT"
+                Row(
+                  modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      text = st.name,
+                      style = MaterialTheme.typography.bodySmall,
+                      fontWeight = FontWeight.SemiBold,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                      Text(
+                        text = if (st.openShiftStatus.isNullOrBlank()) "Cerrado" else ServerUiLabels.shiftStatusSpanish(st.openShiftStatus),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isOpen) nexo.profit else if (isWaitingCount) nexo.warning else MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                      Text(
+                        text = "• ${Formatters.formatMoney(st.currentBalanceCents, sym)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = nexo.mediumBlue,
+                      )
+                    }
+                  }
+                  when {
+                    isOpen -> {
+                      OutlinedButton(
+                        onClick = {
+                          onSelectActiveStore(st.id)
+                          onCloseShiftRequested()
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("dashboard_close_store_${st.id}"),
+                      ) {
+                        Text("Cerrar", fontSize = 12.sp, maxLines = 1)
+                      }
+                    }
+                    isWaitingCount -> {
+                      OutlinedButton(
+                        onClick = onCloseShiftRequested,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("dashboard_count_store_${st.id}"),
+                      ) {
+                        Text("Contar", fontSize = 12.sp, maxLines = 1)
+                      }
+                    }
+                    else -> {
+                      Button(
+                        onClick = { onOpenServerShift(st.id, 0L, "") {} },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("dashboard_open_store_${st.id}"),
+                      ) {
+                        Text("Abrir", fontSize = 12.sp, maxLines = 1)
+                      }
+                    }
+                  }
+                }
+              }
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                if (closedStores.isNotEmpty()) {
+                  Button(
+                    onClick = {
+                      closedStores.forEach { st ->
+                        onOpenServerShift(st.id, 0L, "") {}
+                      }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_open_all_stores_button"),
+                  ) {
+                    Text("Abrir todas", fontSize = 12.sp, maxLines = 1, textAlign = TextAlign.Center)
+                  }
+                }
+                OutlinedButton(
+                  onClick = onCloseShiftRequested,
+                  shape = RoundedCornerShape(10.dp),
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                  modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_pending_counts_button"),
+                ) {
+                  Text("Conteos ($pendingCount)", fontSize = 12.sp, maxLines = 1, textAlign = TextAlign.Center)
+                }
+                OutlinedButton(
+                  onClick = onNavigateToStoresSettings,
+                  shape = RoundedCornerShape(10.dp),
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                  modifier = Modifier.weight(0.9f).heightIn(min = 48.dp).testTag("dashboard_manage_stores_button"),
+                ) {
+                  Text("Tiendas", fontSize = 12.sp, maxLines = 1, textAlign = TextAlign.Center)
+                }
+              }
+            }
+          }
+        }
+      }
+    } else if (!state.isServerMode || !state.isAccountant) {
       item {
         val srvShift = if (state.isServerMode) state.currentStoreShift else null
         val isOpenHere = if (state.isServerMode) {
@@ -725,7 +1014,6 @@ fun DashboardScreen(
                 text = buildString {
                   append("$storeName • Turno #${srvShift.id}")
                   if (srvShift.openedAt > 0L) append(" • ${Formatters.formatDateTime(srvShift.openedAt, df)}")
-                  if (!state.isSeller) append(" • Fondo: ${Formatters.formatMoney(srvShift.openingCashCents, sym)}")
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -733,17 +1021,11 @@ fun DashboardScreen(
               if (state.canCloseSelfShift && srvShift.status.uppercase() in setOf("OPEN", "CLOSING_GRACE")) {
                 Button(
                   onClick = onCloseShiftRequested,
-                  shape = RoundedCornerShape(12.dp),
-                  contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                  shape = RoundedCornerShape(10.dp),
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                   modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("dashboard_close_shift_button"),
                 ) {
-                  Text(
-                    text = "Cerrar turno de tienda",
-                    fontSize = 12.sp,
-                    lineHeight = 14.sp,
-                    maxLines = 2,
-                    textAlign = TextAlign.Center,
-                  )
+                  Text("Cerrar turno de tienda", fontSize = 12.sp, maxLines = 1)
                 }
               }
             } else if (!state.isServerMode && activeShift != null) {
@@ -759,232 +1041,56 @@ fun DashboardScreen(
               if (!state.isSeller) {
                 Button(
                   onClick = onCloseShiftRequested,
-                  shape = RoundedCornerShape(12.dp),
+                  shape = RoundedCornerShape(10.dp),
                   contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                   modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("dashboard_close_shift_button"),
                 ) {
-                  Text("Cerrar turno", fontSize = 12.sp, maxLines = 2, textAlign = TextAlign.Center)
+                  Text("Cerrar turno", fontSize = 12.sp, maxLines = 1)
                 }
               }
             } else {
-              val canOpenHere = if (state.isServerMode) state.isOwner && state.stores.any { it.isActive } else true
               Text(
-                text = when {
-                  state.isServerMode && canOpenHere -> "Abre el turno de una tienda para comenzar a vender o cobrar."
-                  state.isServerMode -> "Esperando que el dueño abra el turno de tu tienda."
-                  else -> "Abre un turno para registrar ventas y gastos."
-                },
+                text = if (state.isServerMode) "Esperando que el dueño abra el turno de tu tienda."
+                else "Abre un turno para registrar ventas y gastos.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
               val hasClosedHistory = !state.isServerMode && !state.isSeller && workShifts.any { it.closedAt != null }
-              FlowRow(
+              Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                maxItemsInEachRow = 2,
               ) {
-                if (canOpenHere) {
+                if (!state.isServerMode) {
                   Button(
                     onClick = { showOpenShift = true },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f).widthIn(min = 120.dp).heightIn(min = 48.dp).testTag("dashboard_open_shift_button"),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_open_shift_button"),
                   ) {
-                    Text(
-                      text = if (state.isServerMode) "Abrir turno tienda" else "Abrir turno",
-                      fontSize = 11.sp,
-                      lineHeight = 14.sp,
-                      maxLines = 2,
-                      textAlign = TextAlign.Center,
-                    )
+                    Text("Abrir turno", fontSize = 12.sp, maxLines = 1)
                   }
-                } else if (state.isServerMode) {
+                } else {
                   OutlinedButton(
                     onClick = onSyncNow,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f).widthIn(min = 120.dp).heightIn(min = 48.dp).testTag("dashboard_refresh_shift_button"),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_refresh_shift_button"),
                   ) {
                     Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Actualizar", fontSize = 11.sp, maxLines = 1, textAlign = TextAlign.Center)
+                    Text("Actualizar", fontSize = 12.sp, maxLines = 1)
                   }
                 }
                 if (hasClosedHistory) {
                   OutlinedButton(
                     onClick = onCloseShiftRequested,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f).widthIn(min = 120.dp).heightIn(min = 48.dp).testTag("dashboard_shift_history_button"),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_shift_history_button"),
                   ) {
-                    Text("Historial", fontSize = 11.sp, maxLines = 2, textAlign = TextAlign.Center)
+                    Text("Historial", fontSize = 12.sp, maxLines = 1)
                   }
                 }
-              }
-            }
-          }
-        }
-      }
-    }
-
-    if (state.isServerMode && state.isOwner) {
-      val activeStores = state.stores.filter { it.isActive }
-      val openStoresCount = activeStores.count { it.openShiftStatus?.uppercase() in setOf("OPEN", "CLOSING_GRACE") }
-      val closedStores = activeStores.filter { it.openShiftStatus.isNullOrBlank() || it.openShiftStatus.equals("CLOSED", ignoreCase = true) || it.openShiftStatus.equals("COUNTED", ignoreCase = true) }
-      val pendingCount = state.pendingClosings?.shifts?.count {
-        it.status.uppercase() in setOf("WAITING_COUNT", "CLOSING_GRACE", "OPEN")
-      } ?: openStoresCount
-      item {
-        Card(
-          shape = MaterialTheme.shapes.medium,
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-          border = BorderStroke(1.dp, nexo.cardBorder),
-          modifier = Modifier.fillMaxWidth().testTag("dashboard_owner_stores_shifts_card"),
-        ) {
-          Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Text("Turnos de tiendas", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-              val pillText = if (activeStores.isEmpty()) "Sin tiendas" else "$openStoresCount/${activeStores.size} abiertas"
-              StatusPill(
-                text = pillText,
-                color = if (openStoresCount > 0) nexo.profit else MaterialTheme.colorScheme.onSurfaceVariant,
-                containerColor = if (openStoresCount > 0) nexo.profitContainer else MaterialTheme.colorScheme.surfaceVariant,
-              )
-            }
-            if (activeStores.isEmpty()) {
-              Text(
-                text = "Crea al menos una tienda en Configuración para asignar vendedores y abrir turnos.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            } else {
-              activeStores.forEach { st ->
-                val statusUp = st.openShiftStatus?.uppercase().orEmpty()
-                val isOpen = statusUp == "OPEN" || statusUp == "CLOSING_GRACE"
-                val isWaitingCount = statusUp == "WAITING_COUNT"
-                Row(
-                  modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                  horizontalArrangement = Arrangement.spacedBy(8.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                      text = st.name,
-                      style = MaterialTheme.typography.bodySmall,
-                      fontWeight = FontWeight.SemiBold,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                      Text(
-                        text = if (st.openShiftStatus.isNullOrBlank()) "Cerrado" else ServerUiLabels.shiftStatusSpanish(st.openShiftStatus),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isOpen) nexo.profit else if (isWaitingCount) nexo.warning else MaterialTheme.colorScheme.onSurfaceVariant,
-                      )
-                      Text(
-                        text = "• ${Formatters.formatMoney(st.currentBalanceCents, sym)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = nexo.mediumBlue,
-                      )
-                    }
-                  }
-                  when {
-                    isOpen -> {
-                      OutlinedButton(
-                        onClick = {
-                          onSelectActiveStore(st.id)
-                          onCloseShiftRequested()
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier.heightIn(min = 40.dp).testTag("dashboard_close_store_${st.id}"),
-                      ) {
-                        Text("Cerrar", fontSize = 12.sp, maxLines = 1)
-                      }
-                    }
-                    isWaitingCount -> {
-                      OutlinedButton(
-                        onClick = onCloseShiftRequested,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier.heightIn(min = 40.dp).testTag("dashboard_count_store_${st.id}"),
-                      ) {
-                        Text("Contar", fontSize = 12.sp, maxLines = 1)
-                      }
-                    }
-                    else -> {
-                      Button(
-                        onClick = { onOpenServerShift(st.id, 0L, "") {} },
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.heightIn(min = 40.dp).testTag("dashboard_open_store_${st.id}"),
-                      ) {
-                        Text("Abrir", fontSize = 12.sp, maxLines = 1)
-                      }
-                    }
-                  }
-                }
-              }
-            }
-            FlowRow(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              verticalArrangement = Arrangement.spacedBy(8.dp),
-              maxItemsInEachRow = 3,
-            ) {
-              if (closedStores.isNotEmpty()) {
-                Button(
-                  onClick = {
-                    closedStores.forEach { st ->
-                      onOpenServerShift(st.id, 0L, "") {}
-                    }
-                  },
-                  shape = RoundedCornerShape(12.dp),
-                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                  modifier = Modifier.weight(1f).widthIn(min = 96.dp).heightIn(min = 48.dp).testTag("dashboard_open_all_stores_button"),
-                ) {
-                  Text(
-                    text = if (closedStores.size == 1) "Abrir tienda" else "Abrir todas",
-                    fontSize = 11.sp,
-                    lineHeight = 14.sp,
-                    maxLines = 2,
-                    textAlign = TextAlign.Center,
-                  )
-                }
-              }
-              OutlinedButton(
-                onClick = onCloseShiftRequested,
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f).widthIn(min = 96.dp).heightIn(min = 48.dp).testTag("dashboard_pending_counts_button"),
-              ) {
-                Text(
-                  text = "Conteos ($pendingCount)",
-                  fontSize = 11.sp,
-                  lineHeight = 14.sp,
-                  maxLines = 2,
-                  textAlign = TextAlign.Center,
-                )
-              }
-              OutlinedButton(
-                onClick = onNavigateToStoresSettings,
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f).widthIn(min = 84.dp).heightIn(min = 48.dp).testTag("dashboard_manage_stores_button"),
-              ) {
-                Text(
-                  text = "Tiendas",
-                  fontSize = 11.sp,
-                  lineHeight = 14.sp,
-                  maxLines = 2,
-                  textAlign = TextAlign.Center,
-                )
               }
             }
           }
@@ -1208,7 +1314,7 @@ fun DashboardScreen(
       }
     } else {
 
-    if (state.isServerMode && state.isOwner && visibleStores.isNotEmpty()) {
+    if (state.isServerMode && state.isOwner && visibleStores.size > 1) {
       item {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Row(

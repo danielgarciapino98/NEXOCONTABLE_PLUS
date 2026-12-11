@@ -2762,22 +2762,38 @@ class NexoViewModel(
             notify("Esta venta está pendiente de sincronizar. Conéctate a la red primero.")
             return@launch
           }
+          val serverSaleDto = syncManager.serverSales.value.firstOrNull { it.id == saleId }
+          val serverItemIdsByPid = serverSaleDto?.items
+            ?.filter { it.id > 0L && it.productId > 0L }
+            ?.associate { it.productId to it.id }
+            .orEmpty()
+          val productsList = appState.value.products
           val itemsMap = saleWithItems?.items?.associateBy { it.id }.orEmpty()
           val itemsByProduct = saleWithItems?.items?.associateBy { it.productId }.orEmpty()
           val saleItemIdsByPid = mutableMapOf<Long, Long>()
           val mappedItems = returnLines.mapNotNull { line ->
             val matched = itemsMap[line.saleItemId] ?: itemsByProduct[line.saleItemId]
-            val pid = matched?.productId ?: line.saleItemId
-            if (matched != null && matched.id > 0L) {
-              saleItemIdsByPid[pid] = matched.id
+            val resolvedProductId = matched?.productId?.takeIf { it > 0L }
+              ?: matched?.let { item ->
+                productsList.firstOrNull { p ->
+                  (item.productCodeSnapshot.isNotBlank() && p.code.equals(item.productCodeSnapshot, ignoreCase = true)) ||
+                    (item.productNameSnapshot.isNotBlank() && p.name.equals(item.productNameSnapshot, ignoreCase = true))
+                }?.id
+              }
+              ?: line.saleItemId.takeIf { it > 0L }
+              ?: 0L
+            if (resolvedProductId > 0L) {
+              serverItemIdsByPid[resolvedProductId]?.let { authenticItemId ->
+                saleItemIdsByPid[resolvedProductId] = authenticItemId
+              }
             }
-            if (pid > 0L && line.quantity > 0.0) Triple(pid, line.quantity, line.restockToSellable) else null
+            if (resolvedProductId > 0L && line.quantity > 0.0) Triple(resolvedProductId, line.quantity, line.restockToSellable) else null
           }
           if (mappedItems.isEmpty()) {
             notify("Selecciona al menos un producto válido para devolver")
             return@launch
           }
-          val resolvedStoreId = syncManager.serverSales.value.firstOrNull { it.id == saleId }?.storeId
+          val resolvedStoreId = serverSaleDto?.storeId
             ?: appState.value.activeStore?.id
             ?: appState.value.activeStoreId
           syncManager.postSaleReturnWithRestock(
@@ -2790,48 +2806,7 @@ class NexoViewModel(
           ).onSuccess {
             val refreshed = syncManager.serverSales.value.firstOrNull { it.id == saleId }
             if (refreshed != null && _lastCompletedSale.value?.sale?.id == saleId) {
-              _lastCompletedSale.value = SaleWithItems(
-                sale = SaleEntity(
-                  id = refreshed.id,
-                  receiptNumber = refreshed.receiptNumber,
-                  clientOperationId = refreshed.clientOperationId,
-                  customerName = refreshed.customerName,
-                  currencyCode = refreshed.currencyCode,
-                  currencySymbol = refreshed.currencySymbol,
-                  subtotalCents = refreshed.subtotalCents,
-                  discountCents = refreshed.discountCents,
-                  totalCents = refreshed.totalCents,
-                  totalCostCents = refreshed.totalCostCents,
-                  grossProfitCents = refreshed.grossProfitCents,
-                  paymentMethod = refreshed.paymentMethod,
-                  paymentAccountId = refreshed.paymentAccountId,
-                  paymentAccountLabel = refreshed.paymentAccountLabel,
-                  amountPaidCents = refreshed.amountPaidCents,
-                  changeCents = refreshed.changeCents,
-                  notes = refreshed.notes,
-                  performedBy = refreshed.performedBy,
-                  timestamp = refreshed.timestamp,
-                  shiftId = refreshed.shiftId,
-                  returnedCents = refreshed.returnedCents,
-                  returnedCostCents = refreshed.returnedCostCents,
-                  returnNotes = refreshed.returnNotes,
-                ),
-                items = refreshed.items.mapIndexed { idx, it ->
-                  SaleItemEntity(
-                    id = if (it.id > 0L) it.id else (refreshed.id * 1000L + idx + 1L),
-                    saleId = refreshed.id,
-                    productId = it.productId,
-                    productCodeSnapshot = it.productCodeSnapshot,
-                    productNameSnapshot = it.productNameSnapshot,
-                    quantity = it.quantity,
-                    unitPriceCents = it.unitPriceCents,
-                    unitCostCents = it.unitCostCents,
-                    lineTotalCents = it.lineTotalCents,
-                    lineCostCents = it.lineCostCents,
-                    returnedQuantity = it.returnedQuantity,
-                  )
-                },
-              )
+              _lastCompletedSale.value = mapServerSaleToWithItems(refreshed)
             }
             notify("Devolución registrada en la tienda")
             onDone()
@@ -2859,12 +2834,80 @@ class NexoViewModel(
     }
   }
 
+  private fun mapServerSaleToWithItems(refreshed: ServerSaleDto): SaleWithItems = SaleWithItems(
+    sale = SaleEntity(
+      id = refreshed.id,
+      receiptNumber = refreshed.receiptNumber,
+      clientOperationId = refreshed.clientOperationId,
+      customerName = refreshed.customerName,
+      currencyCode = refreshed.currencyCode,
+      currencySymbol = refreshed.currencySymbol,
+      subtotalCents = refreshed.subtotalCents,
+      discountCents = refreshed.discountCents,
+      totalCents = refreshed.totalCents,
+      totalCostCents = refreshed.totalCostCents,
+      grossProfitCents = refreshed.grossProfitCents,
+      paymentMethod = refreshed.paymentMethod,
+      paymentAccountId = refreshed.paymentAccountId,
+      paymentAccountLabel = refreshed.paymentAccountLabel,
+      amountPaidCents = refreshed.amountPaidCents,
+      changeCents = refreshed.changeCents,
+      notes = refreshed.notes,
+      performedBy = refreshed.performedBy,
+      timestamp = refreshed.timestamp,
+      shiftId = refreshed.shiftId,
+      returnedCents = refreshed.returnedCents,
+      returnedCostCents = refreshed.returnedCostCents,
+      returnNotes = refreshed.returnNotes,
+    ),
+    items = refreshed.items.mapIndexed { idx, it ->
+      SaleItemEntity(
+        id = if (it.id > 0L) it.id else (refreshed.id * 1000L + idx + 1L),
+        saleId = refreshed.id,
+        productId = it.productId,
+        productCodeSnapshot = it.productCodeSnapshot,
+        productNameSnapshot = it.productNameSnapshot,
+        quantity = it.quantity,
+        unitPriceCents = it.unitPriceCents,
+        unitCostCents = it.unitCostCents,
+        lineTotalCents = it.lineTotalCents,
+        lineCostCents = it.lineCostCents,
+        returnedQuantity = it.returnedQuantity,
+      )
+    },
+  )
+
   fun dismissReceiptDialog() {
     _lastCompletedSale.value = null
   }
 
   fun openReceipt(sale: SaleWithItems) {
     _lastCompletedSale.value = sale
+    if (appState.value.isServerMode && syncManager != null && sale.items.isEmpty() && sale.sale.id > 0L) {
+      reloadSaleDetail(sale.sale.id)
+    }
+  }
+
+  fun reloadSaleDetail(saleId: Long, onLoaded: (SaleWithItems) -> Unit = {}) {
+    val manager = syncManager ?: return
+    if (saleId <= 0L) return
+    viewModelScope.launch {
+      manager.loadSaleDetail(saleId)
+        .onSuccess { detail ->
+          if (detail != null) {
+            val mapped = mapServerSaleToWithItems(detail)
+            if (_lastCompletedSale.value?.sale?.id == saleId) {
+              _lastCompletedSale.value = mapped
+            }
+            onLoaded(mapped)
+          } else {
+            notify("El servidor no devolvió líneas de productos para esta venta.")
+          }
+        }
+        .onFailure {
+          notify(it.message ?: "No se pudo cargar el detalle de la venta")
+        }
+    }
   }
 
   fun dismissPurchaseReceiptDialog() {
@@ -3259,17 +3302,53 @@ class NexoViewModel(
     if (_isBusy.value) return
     viewModelScope.launch {
       _isBusy.value = true
+      var closedOk = false
       try {
         manager.closeStoreShift(shiftId, notes)
           .onSuccess { resp ->
             reconcileSaleCartsWithStock(syncManager.myAssignedStock.value)
             notify("Turno #${resp.shiftId} cerrado • En espera de conteo por el Contador")
-            onDone()
+            closedOk = true
           }
           .onFailure { notify(it.message ?: "No se pudo cerrar el turno") }
       } finally {
         _isBusy.value = false
       }
+      if (closedOk) onDone()
+    }
+  }
+
+  fun closeCurrentStoreShiftAndAudit(
+    shiftId: Long,
+    notes: String = "",
+    onAuditLoaded: (ServerShiftAuditPreviewDto) -> Unit,
+  ) {
+    val manager = syncManager ?: return
+    if (!appState.value.canAuditClosing) {
+      notify("Solo el contador o el dueño puede cerrar y contar.")
+      return
+    }
+    if (_isBusy.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      var loadedAudit: ServerShiftAuditPreviewDto? = null
+      try {
+        val closeResult = manager.closeStoreShift(shiftId, notes)
+        val resp = closeResult.getOrNull()
+        if (resp == null) {
+          notify(closeResult.exceptionOrNull()?.message ?: "No se pudo cerrar el turno")
+          return@launch
+        }
+        reconcileSaleCartsWithStock(syncManager.myAssignedStock.value)
+        manager.loadShiftAuditPreview(shiftId)
+          .onSuccess { loadedAudit = it }
+          .onFailure {
+            notify("Turno #${resp.shiftId} cerrado. Toca Contar para abrir el cuadre.")
+          }
+      } finally {
+        _isBusy.value = false
+      }
+      loadedAudit?.let(onAuditLoaded)
     }
   }
 

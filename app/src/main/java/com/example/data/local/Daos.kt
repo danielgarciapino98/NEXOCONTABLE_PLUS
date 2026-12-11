@@ -180,6 +180,9 @@ interface SaleDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertAllSaleItems(items: List<SaleItemEntity>)
 
+  @Query("DELETE FROM sale_items WHERE saleId = :saleId")
+  suspend fun deleteItemsForSale(saleId: Long)
+
   @Query("DELETE FROM sale_items")
   suspend fun deleteAllItems()
 
