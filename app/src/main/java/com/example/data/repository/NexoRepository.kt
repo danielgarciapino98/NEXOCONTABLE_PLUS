@@ -2450,9 +2450,7 @@ class NexoRepository(
         !imagePath.isNullOrBlank() -> imagePath
         else -> current.imagePath
       }
-      if (nextPath != current.imagePath) {
-        productDao.update(current.copy(imagePath = nextPath, updatedAt = System.currentTimeMillis()))
-      }
+      productDao.update(current.copy(imagePath = nextPath, updatedAt = System.currentTimeMillis()))
     }
   }
 
@@ -2481,8 +2479,8 @@ class NexoRepository(
             File(path).exists()
         }
         val resolvedImagePath = remoteImg ?: localExisting
-        val resolvedUpdatedAt = if (resolvedImagePath != existing?.imagePath && !resolvedImagePath.isNullOrBlank()) {
-          maxOf(sp.updatedAt, System.currentTimeMillis())
+        val resolvedUpdatedAt = if (!resolvedImagePath.isNullOrBlank() && (resolvedImagePath != existing?.imagePath || sp.updatedAt > (existing?.updatedAt ?: 0L))) {
+          maxOf(sp.updatedAt, existing?.updatedAt ?: 0L, System.currentTimeMillis())
         } else {
           sp.updatedAt
         }

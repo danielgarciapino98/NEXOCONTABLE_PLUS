@@ -15,8 +15,10 @@ import com.example.data.remote.NexoApiClient
 import com.example.data.remote.NexoSyncManager
 import com.example.data.repository.NexoRepository
 import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.IOException
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
@@ -84,17 +86,31 @@ class NexoApplication : Application(), ImageLoaderFactory {
       }
       val primaryCall = client.newCall(request)
       if (lanNet != null && client === noProxyImageClient) {
-        object : okhttp3.Call by primaryCall {
-          override fun execute(): okhttp3.Response {
+        object : Call by primaryCall {
+          private fun createFallbackCall(): Call =
+            noProxyImageClient.newBuilder()
+              .socketFactory(lanNet.socketFactory)
+              .build()
+              .newCall(request)
+
+          override fun execute(): Response {
             return try {
               primaryCall.execute()
-            } catch (err: IOException) {
-              noProxyImageClient.newBuilder()
-                .socketFactory(lanNet.socketFactory)
-                .build()
-                .newCall(request)
-                .execute()
+            } catch (_: IOException) {
+              createFallbackCall().execute()
             }
+          }
+
+          override fun enqueue(responseCallback: Callback) {
+            primaryCall.enqueue(object : Callback {
+              override fun onFailure(call: Call, e: IOException) {
+                createFallbackCall().enqueue(responseCallback)
+              }
+
+              override fun onResponse(call: Call, response: Response) {
+                responseCallback.onResponse(call, response)
+              }
+            })
           }
         }
       } else {

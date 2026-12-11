@@ -338,6 +338,7 @@ fun PaymentAccountsTab(
           serverBaseUrl = state.serverBaseUrl,
           authToken = state.authToken,
           sizePx = 192,
+          cacheKeyHint = acc.createdAt + (acc.qrImagePath?.hashCode()?.toLong() ?: 0L),
         )
         Card(
           shape = MaterialTheme.shapes.medium,
@@ -464,8 +465,6 @@ private fun PaymentAccountFormDialog(
   var accountNumber by remember { mutableStateOf(existing?.accountOrCardNumber ?: "") }
   var phoneNumber by remember { mutableStateOf(existing?.phoneNumber ?: "") }
   var currencyCode by remember { mutableStateOf(existing?.currencyCode ?: defaultCurrency) }
-  var supportsTransfer by remember { mutableStateOf(existing?.supportsTransfer ?: true) }
-  var supportsTransfermovil by remember { mutableStateOf(existing?.supportsTransfermovil ?: true) }
   var selectedQrPath by remember { mutableStateOf(existing?.qrImagePath) }
   var removeQr by remember { mutableStateOf(false) }
   var errorText by remember { mutableStateOf<String?>(null) }
@@ -483,7 +482,7 @@ private fun PaymentAccountFormDialog(
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text(if (existing == null) "Nueva Cuenta de Cobro" else "Editar Cuenta de Cobro") },
+    title = { Text(if (existing == null) "Nueva Tarjeta Transfermóvil" else "Editar Tarjeta Transfermóvil") },
     text = {
       Column(
         modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -533,6 +532,7 @@ private fun PaymentAccountFormDialog(
           serverBaseUrl = serverBaseUrl,
           authToken = authToken,
           sizePx = 256,
+          cacheKeyHint = (selectedQrPath?.hashCode()?.toLong() ?: 0L) + (existing?.createdAt ?: 0L),
         )
         if (previewRequest != null) {
           AsyncImage(
@@ -592,7 +592,7 @@ private fun PaymentAccountFormDialog(
               phoneNumber,
               currencyCode,
               if (removeQr) null else selectedQrPath,
-              true,
+              false,
               true,
               !removeQr,
             )

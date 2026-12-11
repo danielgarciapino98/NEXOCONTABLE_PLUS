@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PointOfSale
 import androidx.compose.material.icons.outlined.Print
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ShoppingBag
 import androidx.compose.material.icons.outlined.Storefront
@@ -149,6 +150,7 @@ fun DashboardScreen(
   onNavigateToExpenses: () -> Unit = {},
   onNavigateToInventory: () -> Unit = {},
   onNavigateToStoresSettings: () -> Unit = {},
+  onNavigateToPaymentAccounts: () -> Unit = {},
   onSyncNow: () -> Unit = {},
   onSelectActiveStore: (Long) -> Unit = {},
   onOpenServerShift: (registerId: Long, openingCashCents: Long, notes: String, onDone: () -> Unit) -> Unit = { _, cash, n, cb ->
@@ -260,7 +262,7 @@ fun DashboardScreen(
     scopedSalesAll,
     scopedExpensesAll,
     state.pendingClosings,
-    state.currentCycle,
+    state.currentStoreShift,
     activeScopeStore,
   ) {
     if (effectiveScopeStoreId == null) {
@@ -277,7 +279,7 @@ fun DashboardScreen(
       val storeAllCardSales = scopedSalesAll.filter { it.sale.paymentMethod == PaymentMethod.CARD.label }.sumOf { it.sale.netTotalCents }
       val storeCashExp = scopedExpensesAll.filter { it.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.amountCents }
       val storeBankExp = scopedExpensesAll.filter { it.paymentMethod != PaymentMethod.CASH.label }.sumOf { it.amountCents }
-      val allShifts = (state.pendingClosings?.shifts.orEmpty() + state.currentCycle?.storeShifts.orEmpty()).distinctBy { it.id }
+      val allShifts = (state.pendingClosings?.shifts.orEmpty() + listOfNotNull(state.currentStoreShift)).distinctBy { it.id }
       val storeOpening = allShifts.filter { it.storeId == effectiveScopeStoreId }.maxByOrNull { it.openedAt }?.openingCashCents ?: 0L
       val phys = storeOpening + storeAllCashSales - storeCashExp
       val bank = storeAllBankSales - storeBankExp
@@ -712,7 +714,7 @@ fun DashboardScreen(
             val isOpen = statusUp == "OPEN" || statusUp == "CLOSING_GRACE"
             val isWaitingCount = statusUp == "WAITING_COUNT"
             val matchingShift = state.currentStoreShift?.takeIf { it.storeId == singleStore.id }
-              ?: state.currentCycle?.storeShifts?.firstOrNull { it.storeId == singleStore.id && it.status.uppercase() in setOf("OPEN", "CLOSING_GRACE", "WAITING_COUNT") }
+              ?: state.pendingClosings?.shifts?.firstOrNull { it.storeId == singleStore.id && it.status.uppercase() in setOf("OPEN", "CLOSING_GRACE", "WAITING_COUNT") }
             val pillLabel = if (singleStore.openShiftStatus.isNullOrBlank()) {
               "Cerrado"
             } else {
@@ -963,6 +965,39 @@ fun DashboardScreen(
                 }
               }
             }
+          }
+        }
+      }
+      item {
+        val cardsCount = state.paymentAccounts.count { it.isActive }
+        Surface(
+          shape = MaterialTheme.shapes.small,
+          color = MaterialTheme.colorScheme.surface,
+          border = BorderStroke(1.dp, nexo.cardBorder),
+          modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onNavigateToPaymentAccounts)
+            .testTag("dashboard_transfermovil_shortcut"),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Icon(Icons.Outlined.QrCode2, contentDescription = null, tint = nexo.mediumBlue, modifier = Modifier.size(20.dp))
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "Tarjetas Transfermóvil ($cardsCount)",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+              )
+              Text(
+                text = if (cardsCount == 0) "Agrega tu tarjeta y QR para cobrar en tienda" else "Toca para ver, agregar o editar QRs",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Text("Abrir", style = MaterialTheme.typography.labelMedium, color = nexo.mediumBlue, fontWeight = FontWeight.Bold)
           }
         }
       }

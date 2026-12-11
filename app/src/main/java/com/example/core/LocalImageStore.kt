@@ -27,6 +27,12 @@ class LocalImageStore(private val context: Context) {
     get() = File(context.cacheDir, "camera_temp").apply { mkdirs() }
 
   fun createTempCameraUri(): Pair<Uri, File> {
+    val cutoff = System.currentTimeMillis() - 3_600_000L
+    cameraTempDir.listFiles()?.forEach { old ->
+      if (old.isFile && old.lastModified() < cutoff) {
+        old.delete()
+      }
+    }
     val tempFile = File(cameraTempDir, "cap_${UUID.randomUUID()}.jpg")
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", tempFile)
     return uri to tempFile
@@ -53,16 +59,20 @@ class LocalImageStore(private val context: Context) {
 
   suspend fun saveProductImageFromFile(tempFile: File): Result<String> = withContext(Dispatchers.IO) {
     runCatching {
-      val scaled = decodeEditableBitmapFromFile(tempFile, maxDim = 512).getOrThrow()
-      val outFile = File(productDir, "prod_${UUID.randomUUID()}.jpg")
       try {
-        FileOutputStream(outFile).use { fos ->
-          scaled.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+        val scaled = decodeEditableBitmapFromFile(tempFile, maxDim = 512).getOrThrow()
+        val outFile = File(productDir, "prod_${UUID.randomUUID()}.jpg")
+        try {
+          FileOutputStream(outFile).use { fos ->
+            scaled.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+          }
+        } finally {
+          scaled.recycle()
         }
+        outFile.absolutePath
       } finally {
-        scaled.recycle()
+        tempFile.delete()
       }
-      outFile.absolutePath
     }
   }
 
@@ -96,7 +106,6 @@ class LocalImageStore(private val context: Context) {
           else -> 0f
         }
       }.getOrDefault(0f)
-      tempFile.delete()
       decodeAndOrientBitmap(bytes, exifRot, maxDim)
     }
   }

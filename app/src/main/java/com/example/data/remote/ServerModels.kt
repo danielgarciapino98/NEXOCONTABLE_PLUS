@@ -649,12 +649,25 @@ object ServerJsonParser {
     ) {
       return null
     }
-    if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true) || raw.startsWith("data:", ignoreCase = true)) {
+    if (raw.startsWith("data:", ignoreCase = true)) {
       return raw
     }
     val cleanBase = baseUrl.trim().trimEnd('/')
+    if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
+      val parsed = runCatching { java.net.URI(raw) }.getOrNull()
+      val host = parsed?.host?.lowercase().orEmpty()
+      if (cleanBase.isNotEmpty() && host in setOf("127.0.0.1", "localhost", "0.0.0.0", "::1", "[::1]")) {
+        val path = parsed?.rawPath.orEmpty()
+        val query = parsed?.rawQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
+        return "$cleanBase$path$query"
+      }
+      return raw
+    }
     if (raw.startsWith("/")) {
       return if (cleanBase.isNotEmpty()) "$cleanBase$raw" else raw
+    }
+    if (raw.startsWith("media/", ignoreCase = true)) {
+      return if (cleanBase.isNotEmpty()) "$cleanBase/$raw" else "/$raw"
     }
     return if (cleanBase.isNotEmpty()) "$cleanBase/media/$raw" else "/media/$raw"
   }

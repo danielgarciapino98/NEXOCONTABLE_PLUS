@@ -130,6 +130,7 @@ fun rememberNexoImageRequest(
         ImageRequest.Builder(context)
           .data(bytes)
           .size(sizePx)
+          .memoryCacheKey("b64_${raw.hashCode()}#$cacheKeyHint")
           .crossfade(false)
           .build()
       } else {
@@ -141,6 +142,7 @@ fun rememberNexoImageRequest(
         ImageRequest.Builder(context)
           .data(localFile)
           .size(sizePx)
+          .memoryCacheKey("${localFile.absolutePath}#${localFile.lastModified()}#$cacheKeyHint")
           .crossfade(false)
           .build()
       } else {

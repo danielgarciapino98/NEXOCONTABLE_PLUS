@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.PointOfSale
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Remove
@@ -63,6 +65,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -71,6 +76,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.core.Formatters
 import com.example.core.PartialCutDraft
 import com.example.core.TicketPrinter
@@ -90,6 +96,7 @@ import com.example.ui.components.ProductThumbnail
 import com.example.ui.components.StatusPill
 import com.example.ui.components.StoreSelectorChips
 import com.example.ui.components.rememberBluetoothPrintController
+import com.example.ui.components.rememberNexoImageRequest
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalNexoColors
 import kotlinx.coroutines.delay
@@ -188,9 +195,13 @@ fun SalesScreen(
   var showTicketPreview by remember { mutableStateOf(false) }
   var showPartialCutDialog by remember { mutableStateOf(false) }
   var showOutOfStockDialog by remember { mutableStateOf(false) }
+  var showTransfermovilAccountsDialog by remember { mutableStateOf(false) }
   var returnDialogSaleId by remember { mutableStateOf<Long?>(null) }
   var returnDialogFallback by remember { mutableStateOf<SaleWithItems?>(null) }
   var reloadingReturnSaleId by remember { mutableStateOf<Long?>(null) }
+  val activeTransfermovilAccounts = remember(state.paymentAccounts) {
+    state.paymentAccounts.filter { it.isActive }.distinctBy { it.id }
+  }
 
   fun availStockFor(p: ProductEntity): Double = if (state.isServerMode) {
     storeStockMap[p.id] ?: 0.0
@@ -407,27 +418,46 @@ fun SalesScreen(
             }
           }
 
-          if (activeShift != null && state.config != null) {
+          if ((activeShift != null && state.config != null) || activeTransfermovilAccounts.isNotEmpty()) {
             item {
               Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
-                Text(
-                  text = "Turno #${effectiveShiftId ?: activeShift.id} abierto",
-                  style = MaterialTheme.typography.labelMedium,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedButton(
-                  onClick = { showPartialCutDialog = true },
-                  shape = RoundedCornerShape(12.dp),
-                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                  modifier = Modifier.heightIn(min = 48.dp).testTag("sales_partial_cut_button"),
-                ) {
-                  Icon(Icons.Outlined.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
-                  Spacer(Modifier.width(6.dp))
-                  Text("Corte rápido (%)", fontSize = 11.sp, lineHeight = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                if (activeShift != null && state.config != null) {
+                  Text(
+                    text = "Turno #${effectiveShiftId ?: activeShift.id} abierto",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                  )
+                } else {
+                  Spacer(Modifier.weight(1f))
+                }
+                if (activeTransfermovilAccounts.isNotEmpty()) {
+                  OutlinedButton(
+                    onClick = { showTransfermovilAccountsDialog = true },
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 40.dp).testTag("sales_transfermovil_cards_button"),
+                  ) {
+                    Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("QR (${activeTransfermovilAccounts.size})", fontSize = 11.sp, maxLines = 1, softWrap = false)
+                  }
+                }
+                if (activeShift != null && state.config != null) {
+                  OutlinedButton(
+                    onClick = { showPartialCutDialog = true },
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 40.dp).testTag("sales_partial_cut_button"),
+                  ) {
+                    Icon(Icons.Outlined.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Corte (%)", fontSize = 11.sp, maxLines = 1, softWrap = false)
+                  }
                 }
               }
             }
@@ -1156,6 +1186,82 @@ fun SalesScreen(
       },
       confirmButton = {
         TextButton(onClick = { showOutOfStockDialog = false }) { Text("Cerrar") }
+      },
+    )
+  }
+
+  if (showTransfermovilAccountsDialog) {
+    AlertDialog(
+      onDismissRequest = { showTransfermovilAccountsDialog = false },
+      title = { Text("Tarjetas Transfermóvil") },
+      text = {
+        if (activeTransfermovilAccounts.isEmpty()) {
+          Text(
+            text = "No hay tarjetas Transfermóvil registradas todavía.",
+            style = MaterialTheme.typography.bodySmall,
+          )
+        } else {
+          LazyColumn(
+            modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            items(activeTransfermovilAccounts, key = { "pos_qr_${it.id}" }) { acc ->
+              val qrReq = rememberNexoImageRequest(
+                pathOrUrl = acc.qrImagePath,
+                serverBaseUrl = state.serverBaseUrl,
+                authToken = state.authToken,
+                sizePx = 384,
+                cacheKeyHint = acc.createdAt + (acc.qrImagePath?.hashCode()?.toLong() ?: 0L),
+              )
+              Card(
+                shape = MaterialTheme.shapes.small,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                border = BorderStroke(1.dp, nexo.cardBorder),
+              ) {
+                Column(
+                  modifier = Modifier.fillMaxWidth().padding(12.dp),
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                  verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  Text(
+                    text = "${acc.bankName} • ${acc.currencyCode}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                  )
+                  Text(
+                    text = "Tarjeta: ${acc.accountOrCardNumber}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                  )
+                  Text(
+                    text = buildString {
+                      append("Titular: ${acc.holderName}")
+                      if (acc.phoneNumber.isNotBlank()) append(" • Tel: ${acc.phoneNumber}")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                  )
+                  if (qrReq != null) {
+                    AsyncImage(
+                      model = qrReq,
+                      contentDescription = "QR de ${acc.holderName}",
+                      contentScale = ContentScale.Fit,
+                      modifier = Modifier
+                        .size(180.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.White)
+                        .padding(6.dp),
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = { showTransfermovilAccountsDialog = false }) { Text("Cerrar") }
       },
     )
   }

@@ -329,7 +329,7 @@ class NexoApiClient(
     minStock: Double,
     initialQuantity: Double,
     imageBase64: String? = null,
-  ): Result<Long> = withContext(Dispatchers.IO) {
+  ): Result<Pair<Long, String?>> = withContext(Dispatchers.IO) {
     runCatching {
       val body = JSONObject().apply {
         put("code", code.trim())
@@ -346,7 +346,8 @@ class NexoApiClient(
       }.toString()
       val raw = execute("POST", baseUrl, "/products", token = token, bodyJson = body)
       val obj = JSONObject(raw)
-      if (obj.has("product_id")) obj.getLong("product_id") else obj.getLong("id")
+      val id = if (obj.has("product_id")) obj.getLong("product_id") else obj.getLong("id")
+      id to extractUploadedImageUrl(raw)
     }
   }
 
@@ -364,7 +365,7 @@ class NexoApiClient(
     isActive: Boolean? = null,
     imageBase64: String? = null,
     removeImage: Boolean = false,
-  ): Result<Unit> = withContext(Dispatchers.IO) {
+  ): Result<String?> = withContext(Dispatchers.IO) {
     runCatching {
       val body = JSONObject().apply {
         if (code != null) put("code", code.trim())
@@ -382,8 +383,8 @@ class NexoApiClient(
           put("image_url", JSONObject.NULL)
         }
       }.toString()
-      execute("PATCH", baseUrl, "/products/$productId", token = token, bodyJson = body)
-      Unit
+      val raw = execute("PATCH", baseUrl, "/products/$productId", token = token, bodyJson = body)
+      extractUploadedImageUrl(raw)
     }
   }
 

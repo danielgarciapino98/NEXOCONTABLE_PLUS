@@ -268,7 +268,7 @@ fun CheckoutSaleDialog(
               modifier = Modifier.fillMaxWidth(),
             ) {
               Text(
-                text = "No hay tarjetas configuradas para Transfermóvil. El dueño debe registrar una en Gestión > Tarjetas.",
+                text = "No hay tarjetas Transfermóvil configuradas. El dueño debe agregar una en Tarjetas.",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(10.dp),
               )
@@ -309,6 +309,7 @@ fun CheckoutSaleDialog(
               serverBaseUrl = serverBaseUrl,
               authToken = authToken,
               sizePx = 384,
+              cacheKeyHint = (acc?.createdAt ?: 0L) + (acc?.qrImagePath?.hashCode()?.toLong() ?: 0L),
             )
             Card(
               shape = MaterialTheme.shapes.medium,

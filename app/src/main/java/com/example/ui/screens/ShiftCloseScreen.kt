@@ -1512,10 +1512,8 @@ private fun ServerShiftClosingScreen(
   var pendingReopenShift by remember { mutableStateOf<ServerStoreShiftDto?>(null) }
   var reopenNotes by remember { mutableStateOf("") }
 
-  LaunchedEffect(state.canAuditClosing) {
-    if (state.canAuditClosing) {
-      onSyncNow()
-    }
+  LaunchedEffect(Unit) {
+    onSyncNow()
   }
 
   if (selectedAudit != null) {
@@ -1575,7 +1573,7 @@ private fun ServerShiftClosingScreen(
 
   val audit = selectedAudit
   if (audit != null) {
-    var countedCashInput by remember(audit.shift.id) { mutableStateOf("") }
+    var countedCashInput by remember(audit.shift.id) { mutableStateOf("0") }
     var countedTransferInput by remember(audit.shift.id) { mutableStateOf("") }
     var useBillCounter by remember(audit.shift.id) { mutableStateOf(false) }
     val counts = remember(audit.shift.id) { mutableStateMapOf<Long, Int>() }
@@ -1613,7 +1611,7 @@ private fun ServerShiftClosingScreen(
     val cashCents = if (useBillCounter) {
       denoms.sumOf { it.valueCents * (counts[it.id] ?: 0).toLong() }
     } else {
-      Formatters.parseMoneyToCents(countedCashInput)
+      if (countedCashInput.isBlank()) 0L else Formatters.parseMoneyToCents(countedCashInput)
     }
     val transferCents = if (countedTransferInput.isBlank()) 0L else Formatters.parseMoneyToCents(countedTransferInput)
     val effectiveCashCents = cashCents ?: 0L
@@ -1773,7 +1771,7 @@ private fun ServerShiftClosingScreen(
             }
             Button(
               onClick = {
-                val parsedCash = if (useBillCounter) effectiveCashCents else Formatters.parseMoneyToCents(countedCashInput)
+                val parsedCash = if (useBillCounter) effectiveCashCents else if (countedCashInput.isBlank()) 0L else Formatters.parseMoneyToCents(countedCashInput)
                 val parsedTransfer = if (countedTransferInput.isBlank()) 0L else Formatters.parseMoneyToCents(countedTransferInput)
                 val invalidLine = audit.inventory.firstOrNull { line ->
                   val q = Formatters.parseQuantity(physicalInputs[line.productId].orEmpty())
@@ -2203,7 +2201,7 @@ private fun ServerShiftClosingScreen(
         confirmButton = {
           Button(
             onClick = {
-              val parsedCash = if (useBillCounter) effectiveCashCents else (Formatters.parseMoneyToCents(countedCashInput) ?: 0L)
+              val parsedCash = if (useBillCounter) effectiveCashCents else (if (countedCashInput.isBlank()) 0L else Formatters.parseMoneyToCents(countedCashInput)) ?: 0L
               val parsedTransfer = if (countedTransferInput.isBlank()) 0L else (Formatters.parseMoneyToCents(countedTransferInput) ?: 0L)
               val invMap = audit.inventory.associate { line ->
                 line.productId to (Formatters.parseQuantity(physicalInputs[line.productId].orEmpty()) ?: line.expectedQuantity)
@@ -2248,12 +2246,9 @@ private fun ServerShiftClosingScreen(
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
   ) { innerPadding ->
     if (state.canAuditClosing) {
-      val shifts = remember(state.pendingClosings, state.currentCycle, state.stores, state.currentStoreShift) {
+      val shifts = remember(state.pendingClosings, state.stores, state.currentStoreShift) {
         val byId = linkedMapOf<Long, ServerStoreShiftDto>()
         state.pendingClosings?.shifts.orEmpty().forEach { byId[it.id] = it }
-        state.currentCycle?.storeShifts.orEmpty().forEach { sh ->
-          if (sh.id !in byId) byId[sh.id] = sh
-        }
         state.currentStoreShift?.let { cur ->
           if (cur.id > 0L && cur.id !in byId) byId[cur.id] = cur
         }
@@ -2461,10 +2456,6 @@ private fun ServerShiftClosingScreen(
       }
     } else {
       val currentShift = state.currentStoreShift
-        ?: state.currentCycle?.storeShifts?.firstOrNull { sh ->
-          sh.status.uppercase() in setOf("OPEN", "CLOSING_GRACE") &&
-            (state.activeStore == null || sh.storeId == state.activeStore?.id)
-        }
         ?: state.activeStore?.let { st ->
           val sid = st.openShiftId
           val stStatus = st.openShiftStatus?.uppercase()
@@ -2489,6 +2480,15 @@ private fun ServerShiftClosingScreen(
             title = "Sin turno activo en la tienda",
             description = "No hay un turno abierto pendiente de cerrar.",
           )
+          OutlinedButton(
+            onClick = onSyncNow,
+            enabled = !isBusy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("seller_refresh_shift_button"),
+          ) {
+            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Actualizar estado del turno", fontSize = 12.sp)
+          }
         } else {
           Card(
             shape = MaterialTheme.shapes.medium,

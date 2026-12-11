@@ -545,6 +545,9 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                       managementSubTab = 0
                       navigateSingleTop(NexoRoutes.MANAGEMENT)
                     },
+                    onNavigateToPaymentAccounts = {
+                      navigateSingleTop(NexoRoutes.AUDITS)
+                    },
                     onSyncNow = viewModel::syncNow,
                     onSelectActiveStore = viewModel::selectActiveStore,
                     onOpenServerShift = viewModel::openServerShift,

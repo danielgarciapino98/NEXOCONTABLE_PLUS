@@ -619,16 +619,22 @@ class NexoSyncManager(
         _serverUsers.value = emptyList()
       }
 
-      // 8. Global Cycle & Current Store Shift
+      // 8. Global Cycle (optional compat) & Current Store Shift
       if (isOwner || isSeller || isAccountant) {
-        apiClient.getCurrentCycle(cfg.serverBaseUrl, cfg.authToken).onSuccess { cycle ->
-          _currentCycle.value = cycle
-          if (isOwner && cycle != null && cycle.status.equals("CLOSED", ignoreCase = true)) {
-            apiClient.getGlobalCycleSummary(cfg.serverBaseUrl, cfg.authToken, cycle.id).onSuccess { summary ->
-              _lastClosedCycleSummary.value = summary
+        apiClient.getCurrentCycle(cfg.serverBaseUrl, cfg.authToken)
+          .onSuccess { cycle ->
+            _currentCycle.value = cycle
+            if (isOwner && cycle != null && cycle.status.equals("CLOSED", ignoreCase = true)) {
+              apiClient.getGlobalCycleSummary(cfg.serverBaseUrl, cfg.authToken, cycle.id).onSuccess { summary ->
+                _lastClosedCycleSummary.value = summary
+              }
             }
           }
-        }
+          .onFailure { err ->
+            if (err is ApiHttpException && (err.statusCode == 404 || err.statusCode == 405)) {
+              _currentCycle.value = null
+            }
+          }
       } else {
         _currentCycle.value = delta?.currentCycle
       }
@@ -844,14 +850,20 @@ class NexoSyncManager(
       }
 
       if (isOwner || isSeller || isAccountant) {
-        apiClient.getCurrentCycle(cfg.serverBaseUrl, cfg.authToken).onSuccess { cycle ->
-          _currentCycle.value = cycle
-          if (isOwner && cycle != null && cycle.status.equals("CLOSED", ignoreCase = true)) {
-            apiClient.getGlobalCycleSummary(cfg.serverBaseUrl, cfg.authToken, cycle.id).onSuccess { summary ->
-              _lastClosedCycleSummary.value = summary
+        apiClient.getCurrentCycle(cfg.serverBaseUrl, cfg.authToken)
+          .onSuccess { cycle ->
+            _currentCycle.value = cycle
+            if (isOwner && cycle != null && cycle.status.equals("CLOSED", ignoreCase = true)) {
+              apiClient.getGlobalCycleSummary(cfg.serverBaseUrl, cfg.authToken, cycle.id).onSuccess { summary ->
+                _lastClosedCycleSummary.value = summary
+              }
             }
           }
-        }
+          .onFailure { err ->
+            if (err is ApiHttpException && (err.statusCode == 404 || err.statusCode == 405)) {
+              _currentCycle.value = null
+            }
+          }
       }
 
       if (isOwner || isSeller) {
@@ -1046,7 +1058,7 @@ class NexoSyncManager(
     imageBase64: String? = null,
   ): Result<Long> = runCatching {
     val cfg = serverPreferences.getConfig()
-    val productId = apiClient.createProduct(
+    val (productId, rawInlineImg) = apiClient.createProduct(
       baseUrl = cfg.serverBaseUrl,
       token = cfg.authToken,
       code = code,
@@ -1059,9 +1071,10 @@ class NexoSyncManager(
       initialQuantity = initialQuantity,
       imageBase64 = imageBase64,
     ).getOrThrow()
-    var uploadedResolvedUrl: String? = null
+    val hasNewImage = (imageBytes != null && imageBytes.isNotEmpty()) || !imageBase64.isNullOrBlank()
+    var uploadedResolvedUrl: String? = ServerJsonParser.resolveMediaUrl(cfg.serverBaseUrl, rawInlineImg)
     var uploadErr: Throwable? = null
-    if (imageBytes != null && imageBytes.isNotEmpty()) {
+    if (hasNewImage && uploadedResolvedUrl == null && imageBytes != null && imageBytes.isNotEmpty()) {
       val uploadRes = apiClient.uploadProductImage(cfg.serverBaseUrl, cfg.authToken, productId, imageBytes, imageBase64)
       uploadRes.onSuccess { rawUrl ->
         uploadedResolvedUrl = ServerJsonParser.resolveMediaUrl(cfg.serverBaseUrl, rawUrl)
@@ -1070,7 +1083,6 @@ class NexoSyncManager(
       }
     }
     pullAll()
-    val hasNewImage = imageBytes != null && imageBytes.isNotEmpty()
     val syncedImg = repository.productsFlow.first().firstOrNull { it.id == productId }?.imagePath
       ?.takeIf {
         it.startsWith("http://", ignoreCase = true) ||
@@ -1107,7 +1119,7 @@ class NexoSyncManager(
     removeImage: Boolean = false,
   ): Result<Unit> = runCatching {
     val cfg = serverPreferences.getConfig()
-    apiClient.updateProduct(
+    val rawInlineImg = apiClient.updateProduct(
       baseUrl = cfg.serverBaseUrl,
       token = cfg.authToken,
       productId = productId,
@@ -1122,20 +1134,22 @@ class NexoSyncManager(
       imageBase64 = imageBase64,
       removeImage = removeImage,
     ).getOrThrow()
-    var uploadedResolvedUrl: String? = null
+    var uploadedResolvedUrl: String? = if (removeImage) null else ServerJsonParser.resolveMediaUrl(cfg.serverBaseUrl, rawInlineImg)
     var uploadErr: Throwable? = null
-    val hasNewImage = imageBytes != null && imageBytes.isNotEmpty()
+    val hasNewImage = (imageBytes != null && imageBytes.isNotEmpty()) || !imageBase64.isNullOrBlank()
     if (removeImage) {
       apiClient.deleteProductImage(cfg.serverBaseUrl, cfg.authToken, productId)
       repository.updateProductImagePath(productId, null, clear = true)
     } else if (hasNewImage) {
-      apiClient.uploadProductImage(cfg.serverBaseUrl, cfg.authToken, productId, imageBytes!!, imageBase64)
-        .onSuccess { rawUrl ->
-          uploadedResolvedUrl = ServerJsonParser.resolveMediaUrl(cfg.serverBaseUrl, rawUrl)
-        }
-        .onFailure { err ->
-          uploadErr = err
-        }
+      if (uploadedResolvedUrl == null && imageBytes != null && imageBytes.isNotEmpty()) {
+        apiClient.uploadProductImage(cfg.serverBaseUrl, cfg.authToken, productId, imageBytes, imageBase64)
+          .onSuccess { rawUrl ->
+            uploadedResolvedUrl = ServerJsonParser.resolveMediaUrl(cfg.serverBaseUrl, rawUrl)
+          }
+          .onFailure { err ->
+            uploadErr = err
+          }
+      }
       if (!uploadedResolvedUrl.isNullOrBlank()) {
         repository.updateProductImagePath(productId, uploadedResolvedUrl, clear = false)
       }
@@ -1200,21 +1214,22 @@ class NexoSyncManager(
     if (apiRes.isSuccess) {
       val savedDto = apiRes.getOrThrow()
       var qrUploadErr: Throwable? = null
-      var uploadedQrUrl: String? = null
-      if (savedDto.id > 0L && qrBytes != null && qrBytes.isNotEmpty()) {
+      var uploadedQrUrl: String? = savedDto.qrUrl?.takeIf { it.isNotBlank() }
+      val hasNewQr = (qrBytes != null && qrBytes.isNotEmpty()) || !qrBase64.isNullOrBlank()
+      if (savedDto.id > 0L && hasNewQr && uploadedQrUrl == null && savedDto.qrBase64.isNullOrBlank() && qrBytes != null && qrBytes.isNotEmpty()) {
         apiClient.uploadPaymentAccountQr(cfg.serverBaseUrl, cfg.authToken, savedDto.id, qrBytes, qrBase64)
           .onSuccess { uploadedQrUrl = it }
           .onFailure { qrUploadErr = it }
       }
       val freshList = apiClient.getPaymentAccounts(cfg.serverBaseUrl, cfg.authToken).getOrNull()
-      if (freshList != null) {
+      if (freshList != null && (freshList.isNotEmpty() || savedDto.id <= 0L)) {
         repository.replaceSyncedPaymentAccounts(freshList, cfg.serverBaseUrl)
         val syncedHasQr = freshList.firstOrNull { it.id == savedDto.id }?.let { !it.qrUrl.isNullOrBlank() || !it.qrBase64.isNullOrBlank() } == true
-        if (qrBytes != null && qrBytes.isNotEmpty() && uploadedQrUrl == null && !syncedHasQr && qrUploadErr != null) {
+        if (hasNewQr && uploadedQrUrl == null && !syncedHasQr && qrUploadErr != null) {
           throw IllegalStateException("Cuenta guardada, pero falló subir el QR al servidor: ${qrUploadErr?.message ?: "error"}")
         }
       } else {
-        if (qrBytes != null && qrBytes.isNotEmpty() && uploadedQrUrl == null && savedDto.qrUrl.isNullOrBlank() && qrUploadErr != null) {
+        if (hasNewQr && uploadedQrUrl == null && savedDto.qrUrl.isNullOrBlank() && savedDto.qrBase64.isNullOrBlank() && qrUploadErr != null) {
           throw IllegalStateException("Cuenta guardada, pero falló subir el QR al servidor: ${qrUploadErr?.message ?: "error"}")
         }
         repository.savePaymentAccount(
@@ -1296,7 +1311,7 @@ class NexoSyncManager(
           list.isNotEmpty() -> list
           deltaAccounts.isNotEmpty() -> deltaAccounts
           bizAccounts.isNotEmpty() -> bizAccounts
-          cfg.userRole == "OWNER" || bizConfig != null || existingCount == 0 -> list
+          existingCount == 0 || (cfg.userRole == "OWNER" && delta != null) -> list
           else -> null
         }
       }
@@ -1654,7 +1669,105 @@ class NexoSyncManager(
 
   suspend fun loadShiftAuditPreview(shiftId: Long): Result<ServerShiftAuditPreviewDto> = runCatching {
     val cfg = serverPreferences.getConfig()
-    apiClient.getShiftAuditPreview(cfg.serverBaseUrl, cfg.authToken, shiftId).getOrThrow()
+    val apiRes = apiClient.getShiftAuditPreview(cfg.serverBaseUrl, cfg.authToken, shiftId)
+    if (apiRes.isSuccess) {
+      return@runCatching apiRes.getOrThrow()
+    }
+    val err = apiRes.exceptionOrNull()
+    if (err !is ApiHttpException || err.statusCode !in setOf(404, 405)) {
+      throw (err ?: IllegalStateException("No se pudo cargar la auditoría del turno"))
+    }
+    // Compatibility fallback if server has not exposed /closings/store-shifts/{id}/audit-preview yet
+    val shift = _pendingClosings.value?.shifts?.firstOrNull { it.id == shiftId }
+      ?: _currentStoreShift.value?.takeIf { it.id == shiftId }
+      ?: _currentCycle.value?.storeShifts?.firstOrNull { it.id == shiftId }
+      ?: _stores.value.firstOrNull { it.openShiftId == shiftId }?.let { st ->
+        ServerStoreShiftDto(
+          id = shiftId,
+          storeId = st.id,
+          storeName = st.name,
+          status = st.openShiftStatus ?: "WAITING_COUNT",
+        )
+      }
+      ?: throw IllegalStateException("No se encontró el turno #$shiftId para auditar.")
+
+    val store = _stores.value.firstOrNull { it.id == shift.storeId }
+    var stockMap = _storeInventoryByStoreId.value[shift.storeId].orEmpty()
+    if (stockMap.isEmpty() && shift.storeId > 0L) {
+      apiClient.getStoreInventory(cfg.serverBaseUrl, cfg.authToken, shift.storeId).onSuccess { items ->
+        stockMap = items.associate { it.productId to it.quantity }
+      }
+    }
+    val catalog = repository.productsFlow.first()
+    val productMap = catalog.associateBy { it.id }
+    val invIds = (stockMap.keys + catalog.filter { it.isActive }.map { it.id }).distinct()
+    val inventoryLines = invIds.mapNotNull { pid ->
+      val qty = stockMap[pid] ?: 0.0
+      val prod = productMap[pid]
+      if (prod == null && qty == 0.0) return@mapNotNull null
+      ServerAuditInventoryLineDto(
+        productId = pid,
+        code = prod?.code ?: "#$pid",
+        name = prod?.name ?: "Producto #$pid",
+        expectedQuantity = qty,
+        countedQuantity = null,
+        salePriceCents = prod?.salePriceCents ?: 0L,
+        costPriceCents = prod?.costPriceCents ?: 0L,
+      )
+    }.sortedBy { it.name.lowercase() }
+
+    val shiftSales = _serverSales.value.filter { sale ->
+      sale.shiftId == shiftId ||
+        (sale.storeId == shift.storeId && shift.openedAt > 0L && sale.timestamp >= shift.openedAt)
+    }
+    val shiftExpenses = _serverExpenses.value.filter { exp ->
+      exp.shiftId == shiftId ||
+        (exp.storeId == shift.storeId && shift.openedAt > 0L && exp.createdAt >= shift.openedAt)
+    }
+    val cashSales = shiftSales.filter {
+      it.paymentMethod.equals("CASH", ignoreCase = true) || it.paymentMethod.equals("EFECTIVO", ignoreCase = true)
+    }.sumOf { (it.totalCents - it.returnedCents).coerceAtLeast(0L) }
+    val transferSales = shiftSales.filter {
+      !it.paymentMethod.equals("CASH", ignoreCase = true) && !it.paymentMethod.equals("EFECTIVO", ignoreCase = true)
+    }.sumOf { (it.totalCents - it.returnedCents).coerceAtLeast(0L) }
+    val returnsTotal = shiftSales.sumOf { it.returnedCents }
+    val cashExpenses = shiftExpenses.filter {
+      it.paymentMethod.equals("CASH", ignoreCase = true) || it.paymentMethod.equals("EFECTIVO", ignoreCase = true)
+    }.sumOf { it.amountCents }
+    val transferExpenses = shiftExpenses.filter {
+      !it.paymentMethod.equals("CASH", ignoreCase = true) && !it.paymentMethod.equals("EFECTIVO", ignoreCase = true)
+    }.sumOf { it.amountCents }
+    val totalSales = if (shiftSales.isNotEmpty()) cashSales + transferSales else shift.salesTotalCents
+    val totalExpenses = if (shiftExpenses.isNotEmpty()) cashExpenses + transferExpenses else shift.expensesTotalCents
+    val expectedCash = if (shift.expectedCashCents > 0L || shiftSales.isEmpty()) {
+      shift.expectedCashCents.takeIf { it > 0L } ?: (shift.openingCashCents + cashSales - cashExpenses).coerceAtLeast(0L)
+    } else {
+      (shift.openingCashCents + cashSales - cashExpenses).coerceAtLeast(0L)
+    }
+    val expectedTransfer = if (shift.expectedTransferCents > 0L || shiftSales.isEmpty()) {
+      shift.expectedTransferCents
+    } else {
+      (transferSales - transferExpenses).coerceAtLeast(0L)
+    }
+
+    ServerShiftAuditPreviewDto(
+      shift = shift,
+      storeCode = store?.code.orEmpty(),
+      storeName = store?.name ?: shift.storeName,
+      expectedCashCents = expectedCash,
+      expectedTransferCents = expectedTransfer,
+      openingCashCents = shift.openingCashCents,
+      salesTotalCents = totalSales,
+      cashSalesCents = cashSales,
+      transferSalesCents = transferSales,
+      returnsTotalCents = returnsTotal,
+      expensesTotalCents = totalExpenses,
+      cashExpensesCents = cashExpenses,
+      transferExpensesCents = transferExpenses,
+      salesCount = shiftSales.size.takeIf { it > 0 } ?: shift.salesCount,
+      expensesCount = shiftExpenses.size,
+      inventory = inventoryLines,
+    )
   }
 
   suspend fun finalizeShiftCount(
@@ -1665,7 +1778,7 @@ class NexoSyncManager(
     notes: String = "",
   ): Result<ServerFinalizeCountResponse> = runCatching {
     val cfg = serverPreferences.getConfig()
-    val res = apiClient.finalizeShiftCount(
+    val finalizeRes = apiClient.finalizeShiftCount(
       baseUrl = cfg.serverBaseUrl,
       token = cfg.authToken,
       shiftId = shiftId,
@@ -1673,7 +1786,42 @@ class NexoSyncManager(
       countedTransferCents = countedTransferCents,
       physicalInventory = physicalInventory,
       notes = notes,
-    ).getOrThrow()
+    )
+    val res = if (finalizeRes.isSuccess) {
+      finalizeRes.getOrThrow()
+    } else {
+      val err = finalizeRes.exceptionOrNull()
+      if (err is ApiHttpException && err.statusCode in setOf(404, 405)) {
+        val fallbackClose = apiClient.closeShift(
+          baseUrl = cfg.serverBaseUrl,
+          token = cfg.authToken,
+          shiftId = shiftId,
+          countedCashCents = countedCashCents,
+          physicalInventory = physicalInventory,
+          notes = notes,
+          denominationBreakdown = emptyMap(),
+        ).getOrThrow()
+        val matchingShift = _pendingClosings.value?.shifts?.firstOrNull { it.id == shiftId }
+          ?: _currentStoreShift.value?.takeIf { it.id == shiftId }
+        ServerFinalizeCountResponse(
+          shift = (matchingShift ?: ServerStoreShiftDto(id = shiftId, storeId = cfg.activeStoreId ?: 0L)).copy(
+            status = "COUNTED",
+            expectedCashCents = fallbackClose.expectedCashCents,
+            expectedTransferCents = fallbackClose.expectedTransferCents,
+            countedCashCents = fallbackClose.countedCashCents,
+            countedTransferCents = countedTransferCents,
+          ),
+          cycleClosed = false,
+          cycleId = null,
+          summaryJson = fallbackClose.summaryJson,
+        )
+      } else {
+        throw (err ?: IllegalStateException("No se pudo finalizar el conteo del turno"))
+      }
+    }
+    if (cfg.activeShiftId == shiftId) {
+      serverPreferences.saveActiveShift(null, null)
+    }
     pullAll()
     if (res.cycleClosed && res.cycleId != null) {
       apiClient.getGlobalCycleSummary(cfg.serverBaseUrl, cfg.authToken, res.cycleId).onSuccess { summary ->
