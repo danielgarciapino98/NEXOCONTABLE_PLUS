@@ -207,7 +207,7 @@ class ExampleRobolectricTest {
     composeTestRule.waitUntil(timeoutMillis = 5_000) {
       composeTestRule.onAllNodesWithTag("shift_discrepancy_confirm_button").fetchSemanticsNodes().isNotEmpty()
     }
-    composeTestRule.onNodeWithText("¿Estás seguro que deseas cerrar?").assertIsDisplayed()
+    composeTestRule.onNodeWithText("¿Confirmar cierre con descuadre?").assertIsDisplayed()
     composeTestRule.onNodeWithTag("shift_discrepancy_confirm_button").performClick()
 
     composeTestRule.waitUntil(timeoutMillis = 5_000) {

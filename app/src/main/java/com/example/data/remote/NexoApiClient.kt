@@ -442,17 +442,19 @@ class NexoApiClient(
             return@runCatching extractUploadedImageUrl(raw)
           } catch (err: ApiHttpException) {
             lastErr = err
-            if (err.statusCode != 404 && err.statusCode != 405 && err.statusCode != 415 && err.statusCode != 422) {
+            if (err.statusCode !in setOf(400, 404, 405, 413, 415, 422)) {
               throw err
             }
           }
         }
       }
-      if (!imageBase64.isNullOrBlank()) {
+      val resolvedBase64 = imageBase64?.takeIf { it.isNotBlank() }
+        ?: android.util.Base64.encodeToString(imageBytes, android.util.Base64.NO_WRAP)
+      if (resolvedBase64.isNotBlank()) {
         val base64Payloads = buildList {
-          add(JSONObject().apply { put("image_base64", imageBase64) }.toString())
-          if (!imageBase64.startsWith("data:", ignoreCase = true)) {
-            add(JSONObject().apply { put("image_base64", "data:$mime;base64,$imageBase64") }.toString())
+          add(JSONObject().apply { put("image_base64", resolvedBase64) }.toString())
+          if (!resolvedBase64.startsWith("data:", ignoreCase = true)) {
+            add(JSONObject().apply { put("image_base64", "data:$mime;base64,$resolvedBase64") }.toString())
           }
         }
         for (jsonBody in base64Payloads) {
@@ -462,22 +464,25 @@ class NexoApiClient(
               return@runCatching extractUploadedImageUrl(raw)
             } catch (err: ApiHttpException) {
               lastErr = err
-              if (err.statusCode != 404 && err.statusCode != 405 && err.statusCode != 415 && err.statusCode != 422) {
+              if (err.statusCode !in setOf(400, 404, 405, 413, 415, 422)) {
                 throw err
               }
             }
           }
         }
+        var productPatchSucceeded = false
         for (method in listOf("PATCH", "PUT")) {
           for (jsonBody in base64Payloads) {
             try {
               val raw = execute(method, baseUrl, "/products/$productId", token = token, bodyJson = jsonBody)
+              productPatchSucceeded = true
               val url = extractUploadedImageUrl(raw)
               if (url != null) return@runCatching url
             } catch (_: ApiHttpException) {
             }
           }
         }
+        if (productPatchSucceeded) return@runCatching null
       }
       if (lastErr != null) throw lastErr
       null
@@ -1184,16 +1189,34 @@ class NexoApiClient(
     runCatching {
       val paths = listOf("/sales/$saleId", "/api/sales/$saleId")
       var lastErr: ApiHttpException? = null
+      var detail: ServerSaleDto? = null
       for (path in paths) {
         try {
           val raw = execute("GET", baseUrl, path, token = token, bodyJson = null)
-          return@runCatching ServerJsonParser.parseSaleDetail(raw)
+          detail = ServerJsonParser.parseSaleDetail(raw)
+          break
         } catch (err: ApiHttpException) {
           lastErr = err
           if (err.statusCode != 404 && err.statusCode != 405) throw err
         }
       }
-      throw (lastErr ?: ApiHttpException(404, "Detalle de venta no disponible"))
+      var current = detail ?: throw (lastErr ?: ApiHttpException(404, "Detalle de venta no disponible"))
+      if (current.items.isEmpty()) {
+        val itemPaths = listOf("/sales/$saleId/items", "/api/sales/$saleId/items")
+        for (itemPath in itemPaths) {
+          try {
+            val rawItems = execute("GET", baseUrl, itemPath, token = token, bodyJson = null)
+            val parsedItems = ServerJsonParser.parseSaleItemsResponse(saleId, rawItems)
+            if (parsedItems.isNotEmpty()) {
+              current = current.copy(items = parsedItems)
+              break
+            }
+          } catch (err: ApiHttpException) {
+            if (err.statusCode != 404 && err.statusCode != 405) break
+          }
+        }
+      }
+      current
     }
   }
 

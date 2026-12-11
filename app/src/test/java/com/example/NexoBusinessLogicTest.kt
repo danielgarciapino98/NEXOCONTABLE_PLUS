@@ -2232,6 +2232,120 @@ class NexoBusinessLogicTest {
     val cyclePdf = pdfGenerator.generateGlobalCycleSummaryPdf(summary, cfg)
     assertTrue(cyclePdf.exists() && cyclePdf.length() > 0L)
   }
+
+  @Test
+  fun `evaluateShiftCuadre compensates across cash transfer and missing stock and records inconsistencies`() = runBlocking {
+    // Scenario: Expected 6,000 in Transfer, 0 Cash; user counted 6,500 Cash, 0 Transfer, and 2 missing units worth 500
+    val eval = com.example.core.evaluateShiftCuadre(
+      cashDiffCents = 6_500_00L,
+      transferDiffCents = -6_000_00L,
+      stockValueCents = -500_00L,
+      valuationMethod = "SALE_PRICE",
+      excessUnits = 0.0,
+      missingUnits = 2.0,
+    )
+    assertTrue(eval.isBalanced)
+    assertTrue(eval.isCompensated)
+    assertEquals(com.example.core.ShiftCuadreStatus.COMPENSATED, eval.status)
+    assertEquals(0L, eval.netBalanceCents)
+
+    val inconsistencies = com.example.core.buildShiftInconsistencies(
+      cashDiffCents = 6_500_00L,
+      transferDiffCents = -6_000_00L,
+      missingUnits = 2.0,
+      excessUnits = 0.0,
+      stockValueCents = -500_00L,
+      currencySymbol = "CUP ",
+    )
+    assertEquals(3, inconsistencies.size)
+    assertTrue(inconsistencies.any { it.contains("Efectivo: Sobrante") })
+    assertTrue(inconsistencies.any { it.contains("Transferencias: Faltante") })
+    assertTrue(inconsistencies.any { it.contains("Mercancía: Faltante sin baja") })
+
+    val mergedNotes = com.example.core.mergeShiftNotesWithInconsistencies(
+      userNotes = "Cierre nocturno",
+      inconsistencies = inconsistencies,
+      evaluation = eval,
+      currencySymbol = "CUP ",
+    )
+    assertTrue(mergedNotes.contains("Cuadre neto en equilibrio"))
+    assertTrue(mergedNotes.contains("Transferencias: Faltante"))
+
+    // Pure channel swap (6,000 Transfer counted as 6,000 Cash, 0 missing stock)
+    val channelSwapEval = com.example.core.evaluateShiftCuadre(
+      cashDiffCents = 6_000_00L,
+      transferDiffCents = -6_000_00L,
+      stockValueCents = 0L,
+      valuationMethod = "SALE_PRICE",
+      excessUnits = 0.0,
+      missingUnits = 0.0,
+    )
+    assertTrue(channelSwapEval.isBalanced)
+    assertTrue(channelSwapEval.isCompensated)
+    assertEquals(0L, channelSwapEval.netBalanceCents)
+
+    // Excess physical stock must still be DISCREPANCY even when net arithmetic would be 0
+    val excessEval = com.example.core.evaluateShiftCuadre(
+      cashDiffCents = -500_00L,
+      transferDiffCents = 0L,
+      stockValueCents = 500_00L,
+      valuationMethod = "SALE_PRICE",
+      excessUnits = 2.0,
+      missingUnits = 0.0,
+    )
+    assertFalse(excessEval.isBalanced)
+    assertEquals(com.example.core.ShiftCuadreStatus.DISCREPANCY, excessEval.status)
+
+    // Sync preserving existing sale items when /sales list response omits items
+    repository.setupBusinessAndAdmin("Sync Items", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
+    val prod = repository.saveProduct(null, "RET-1", "Café", "", "Bebidas", 100L, 250L, 10.0, 1.0, performedBy = "admin").getOrThrow()
+    val fullSaleDto = com.example.data.remote.ServerSaleDto(
+      id = 501L,
+      receiptNumber = "V-0501",
+      clientOperationId = "op-501",
+      customerName = "Cliente",
+      currencyCode = "CUP",
+      currencySymbol = "CUP ",
+      subtotalCents = 500L,
+      discountCents = 0L,
+      totalCents = 500L,
+      totalCostCents = 200L,
+      grossProfitCents = 300L,
+      paymentMethod = "Efectivo",
+      paymentAccountId = null,
+      paymentAccountLabel = "",
+      amountPaidCents = 500L,
+      changeCents = 0L,
+      notes = "",
+      performedBy = "admin",
+      timestamp = 1710000000000L,
+      shiftId = null,
+      returnedCents = 0L,
+      returnedCostCents = 0L,
+      returnNotes = "",
+      items = listOf(
+        com.example.data.remote.ServerSaleItemDto(
+          id = 88L,
+          saleId = 501L,
+          productId = prod.id,
+          productCodeSnapshot = prod.code,
+          productNameSnapshot = prod.name,
+          quantity = 2.0,
+          unitPriceCents = 250L,
+          unitCostCents = 100L,
+          lineTotalCents = 500L,
+          lineCostCents = 200L,
+          returnedQuantity = 0.0,
+        )
+      ),
+    )
+    repository.replaceSyncedSales(listOf(fullSaleDto))
+    // Now simulate summary list sync with items = emptyList() and same returnedCents = 0
+    repository.replaceSyncedSales(listOf(fullSaleDto.copy(items = emptyList())))
+    val persisted = repository.salesFlow.first().first { it.sale.id == 501L }
+    assertEquals(1, persisted.items.size)
+    assertEquals("Café", persisted.items[0].productNameSnapshot)
+  }
 }
 
 

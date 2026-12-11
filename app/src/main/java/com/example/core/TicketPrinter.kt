@@ -729,6 +729,18 @@ class TicketPrinter(
         statusSummary.forEach { lines += wrapLine(it, cols) }
         lines += formatRow("Balance neto ($valLabel):", Formatters.formatMoney(cuadreEval.netBalanceCents, symbol, includeSign = true), cols)
       }
+      val ticketInconsistencies = buildShiftInconsistencies(
+        cashDiffCents = cashDiff,
+        transferDiffCents = transferDiff,
+        missingUnits = missingUnitsStored,
+        excessUnits = excessUnitsStored,
+        stockValueCents = stockDiffCents,
+        currencySymbol = symbol,
+      )
+      if (ticketInconsistencies.isNotEmpty()) {
+        lines += "INCONSISTENCIAS:"
+        ticketInconsistencies.forEach { lines += wrapLine("  - $it", cols) }
+      }
       if (shift.notes.isNotBlank()) lines += wrapLine("Notas: ${shift.notes}", cols)
       lines += separator(cols)
       return lines.joinToString("\n")
@@ -932,15 +944,27 @@ class TicketPrinter(
         stockDiffCents += cents
         Triple(line, d, cents)
       }
+      val excessU = diffLines.filter { it.second > 0.0001 }.sumOf { it.second }
+      val missingU = diffLines.filter { it.second < -0.0001 }.sumOf { -it.second }
       val cuadre = evaluateShiftCuadre(
         cashDiffCents = countedCashCents - audit.expectedCashCents,
         transferDiffCents = countedTransferCents - audit.expectedTransferCents,
         stockValueCents = stockDiffCents,
         valuationMethod = valuationMethod,
-        excessUnits = diffLines.filter { it.second > 0.0001 }.sumOf { it.second },
-        missingUnits = diffLines.filter { it.second < -0.0001 }.sumOf { -it.second },
+        excessUnits = excessU,
+        missingUnits = missingU,
+      )
+      val unregisteredSalesCents = if (!useCost && excessU <= 0.0001 && missingU > 0.0001 && stockDiffCents < 0L) -stockDiffCents else 0L
+      val serverInconsistencies = buildShiftInconsistencies(
+        cashDiffCents = countedCashCents - audit.expectedCashCents,
+        transferDiffCents = countedTransferCents - audit.expectedTransferCents,
+        missingUnits = missingU,
+        excessUnits = excessU,
+        stockValueCents = stockDiffCents,
+        currencySymbol = sym,
       )
       lines += separator(cols)
+      lines += formatRow("Venta esp. recalc.:", Formatters.formatMoney(audit.salesTotalCents + unregisteredSalesCents, sym), cols)
       lines += formatRow("Dif. mercancía:", Formatters.formatMoney(stockDiffCents, sym, includeSign = true), cols)
       lines += formatRow("BALANCE NETO:", Formatters.formatMoney(cuadre.netBalanceCents, sym, includeSign = true), cols)
       val statusTxt = when {
@@ -951,6 +975,11 @@ class TicketPrinter(
         else -> "DESCUADRE EN CONTEO"
       }
       lines += "Estado: $statusTxt"
+      if (serverInconsistencies.isNotEmpty()) {
+        lines += separator(cols)
+        lines += "INCONSISTENCIAS:"
+        serverInconsistencies.forEach { lines += wrapLine("  - $it", cols) }
+      }
       if (diffLines.isNotEmpty()) {
         lines += separator(cols)
         lines += "PRODUCTOS CON DIFERENCIA:"

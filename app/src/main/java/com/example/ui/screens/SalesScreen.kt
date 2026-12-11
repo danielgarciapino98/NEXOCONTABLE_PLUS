@@ -127,7 +127,7 @@ fun SalesScreen(
   onShareReceiptPdf: (SaleWithItems) -> Unit,
   onPrintReceiptPdf: (Context, SaleWithItems) -> Unit,
   onPrintTicket: (SaleWithItems) -> Unit,
-  onReloadSaleDetail: (Long, (SaleWithItems) -> Unit) -> Unit = { _, _ -> },
+  onReloadSaleDetail: (Long, (SaleWithItems?) -> Unit) -> Unit = { _, _ -> },
   onBarcodeNotFoundCreateProduct: (String) -> Unit = {},
   onMessage: (String) -> Unit = {},
   activeShift: WorkShiftEntity? = null,
@@ -188,7 +188,9 @@ fun SalesScreen(
   var showTicketPreview by remember { mutableStateOf(false) }
   var showPartialCutDialog by remember { mutableStateOf(false) }
   var showOutOfStockDialog by remember { mutableStateOf(false) }
-  var returnDialogTarget by remember { mutableStateOf<SaleWithItems?>(null) }
+  var returnDialogSaleId by remember { mutableStateOf<Long?>(null) }
+  var returnDialogFallback by remember { mutableStateOf<SaleWithItems?>(null) }
+  var reloadingReturnSaleId by remember { mutableStateOf<Long?>(null) }
 
   fun availStockFor(p: ProductEntity): Double = if (state.isServerMode) {
     storeStockMap[p.id] ?: 0.0
@@ -912,7 +914,27 @@ fun SalesScreen(
     }
   }
 
-  val activeReturnTarget = returnDialogTarget
+  val activeReturnTarget = returnDialogSaleId?.let { targetId ->
+    state.sales.firstOrNull { it.sale.id == targetId }
+      ?: lastCompletedSale?.takeIf { it.sale.id == targetId && it.items.isNotEmpty() }
+      ?: returnDialogFallback
+      ?: lastCompletedSale?.takeIf { it.sale.id == targetId }
+  }
+  LaunchedEffect(returnDialogSaleId) {
+    val targetId = returnDialogSaleId ?: return@LaunchedEffect
+    if (state.isServerMode && targetId > 0L && activeReturnTarget?.items?.isEmpty() != false) {
+      reloadingReturnSaleId = targetId
+      onReloadSaleDetail(targetId) { updated ->
+        if (updated != null) returnDialogFallback = updated
+        if (reloadingReturnSaleId == targetId) reloadingReturnSaleId = null
+      }
+    }
+  }
+  LaunchedEffect(activeReturnTarget?.items?.size) {
+    if (activeReturnTarget != null && activeReturnTarget.items.isNotEmpty() && reloadingReturnSaleId == activeReturnTarget.sale.id) {
+      reloadingReturnSaleId = null
+    }
+  }
   if (activeReturnTarget != null) {
     val saleStoreId = activeReturnTarget.sale.id.let { sid ->
       state.serverSales.firstOrNull { it.id == sid }?.storeId
@@ -930,20 +952,30 @@ fun SalesScreen(
       shiftCashAvailableCents = shiftCashAvailableCents,
       shiftTransferAvailableCents = shiftTransferAvailableCents,
       isBusy = isBusy,
+      isLoadingItems = reloadingReturnSaleId == activeReturnTarget.sale.id,
       showShiftBalanceWarning = !state.isServerMode,
       onReloadItems = if (state.isServerMode) {
         {
-          onReloadSaleDetail(activeReturnTarget.sale.id) { updated ->
-            returnDialogTarget = updated
+          val targetId = activeReturnTarget.sale.id
+          reloadingReturnSaleId = targetId
+          onReloadSaleDetail(targetId) { updated ->
+            if (updated != null) returnDialogFallback = updated
+            if (reloadingReturnSaleId == targetId) reloadingReturnSaleId = null
           }
         }
       } else {
         null
       },
-      onDismiss = { returnDialogTarget = null },
+      onDismiss = {
+        returnDialogSaleId = null
+        returnDialogFallback = null
+        reloadingReturnSaleId = null
+      },
       onConfirmReturn = { lines, method, reason ->
         onProcessSaleReturn(activeReturnTarget.sale.id, lines, method, reason) {
-          returnDialogTarget = null
+          returnDialogSaleId = null
+          returnDialogFallback = null
+          reloadingReturnSaleId = null
         }
       },
     )
@@ -965,12 +997,8 @@ fun SalesScreen(
         onPrintTicket = { showTicketPreview = true },
         canRecordReturn = canWrite,
         onRequestReturn = {
-          returnDialogTarget = sale
-          if (state.isServerMode && sale.items.isEmpty() && sale.sale.id > 0L) {
-            onReloadSaleDetail(sale.sale.id) { updated ->
-              returnDialogTarget = updated
-            }
-          }
+          returnDialogFallback = sale
+          returnDialogSaleId = sale.sale.id
         },
         hideProfit = hideCosts,
         attendedByLabel = attendedByLabel,

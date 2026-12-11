@@ -146,7 +146,7 @@ class MainActivity : ComponentActivity() {
           val code = scanBuffer.toString().trim()
           val elapsed = System.currentTimeMillis() - scanFirstTime
           val looksLikeScan = code.length >= 3 && elapsed <= 1_000L &&
-            code.all { it.isLetterOrDigit() }
+            code.none { it.isWhitespace() || it.isISOControl() }
           scanBuffer.setLength(0)
           if (looksLikeScan && vm.appState.value.authState is AuthGateState.Authenticated) {
             vm.handleHardwareScan(code)
@@ -186,6 +186,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
   val scannedInventoryProduct by viewModel.scannedInventoryProduct.collectAsStateWithLifecycle()
   val scannedCloseProduct by viewModel.scannedCloseProduct.collectAsStateWithLifecycle()
   val scannedProductCode by viewModel.scannedProductCode.collectAsStateWithLifecycle()
+  val scannedTransferCode by viewModel.scannedTransferCode.collectAsStateWithLifecycle()
   val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
   val rootContext = LocalContext.current
@@ -639,6 +640,9 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onSaveTransferPdf = viewModel::saveTransferPdfToUri,
                     onShareTransferPdf = viewModel::shareTransferPdf,
                     onPrintTransferPdf = viewModel::printTransferPdf,
+                    scannedTransferCode = scannedTransferCode,
+                    onClearScannedTransferCode = viewModel::clearScannedTransferCode,
+                    onTransferDialogVisibilityChanged = viewModel::setTransferDialogOpen,
                     onMessage = viewModel::notifyMessage,
                   )
                   }

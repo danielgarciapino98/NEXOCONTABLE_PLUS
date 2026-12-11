@@ -5,8 +5,10 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,10 +23,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
@@ -37,6 +43,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -47,7 +55,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -57,11 +67,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.core.Formatters
@@ -87,6 +100,8 @@ fun BulkInventoryTransferDialog(
   state: NexoAppState,
   activeStores: List<ServerStoreDto>,
   isBusy: Boolean,
+  scannedTransferCode: String? = null,
+  onClearScannedTransferCode: () -> Unit = {},
   onDismiss: () -> Unit,
   onConfirmTransfer: (fromStoreId: Long?, toStoreId: Long, items: List<Pair<Long, Double>>, notes: String) -> Unit,
 ) {
@@ -97,6 +112,8 @@ fun BulkInventoryTransferDialog(
   var toStoreId by remember(activeStores) {
     mutableStateOf(activeStores.firstOrNull { it.id != fromStoreId }?.id ?: activeStores.firstOrNull()?.id)
   }
+  var showOriginMenu by remember { mutableStateOf(false) }
+  var showDestMenu by remember { mutableStateOf(false) }
   var search by remember { mutableStateOf("") }
   var showScanner by remember { mutableStateOf(false) }
 
@@ -113,6 +130,21 @@ fun BulkInventoryTransferDialog(
   var qtyInput by remember { mutableStateOf("1") }
   var notesInput by remember { mutableStateOf("") }
   var formError by remember { mutableStateOf<String?>(null) }
+
+  LaunchedEffect(scannedTransferCode, catalog) {
+    val raw = scannedTransferCode?.trim()
+    if (!raw.isNullOrBlank()) {
+      val found = catalog.firstOrNull { it.code.equals(raw, ignoreCase = true) }
+      if (found != null) {
+        selectedProduct = found
+        search = found.code
+        formError = null
+      } else {
+        formError = "Producto con código $raw no encontrado."
+      }
+      onClearScannedTransferCode()
+    }
+  }
 
   val matches = remember(catalog, search, fromStoreId, state.warehouseStockByProductId, state.storeInventoryByStoreId) {
     val q = search.trim().lowercase()
@@ -175,84 +207,195 @@ fun BulkInventoryTransferDialog(
             .padding(14.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          Text("Origen:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-          Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          val originLabel = fromStoreId?.let { id -> activeStores.firstOrNull { it.id == id }?.name ?: "Tienda #$id" }
+            ?: "Almacén general"
+          val destCandidates = activeStores.filter { it.id != fromStoreId }
+          val destLabel = toStoreId?.let { id -> destCandidates.firstOrNull { it.id == id }?.name }
+            ?: destCandidates.firstOrNull()?.name
+            ?: "Sin tienda"
+
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, nexo.cardBorder),
+            modifier = Modifier.fillMaxWidth(),
           ) {
-            FilterChip(
-              selected = fromStoreId == null,
-              onClick = {
-                fromStoreId = null
-                if (toStoreId == null) toStoreId = activeStores.firstOrNull()?.id
-                cartLines.clear()
-                formError = null
-              },
-              label = { Text("Almacén general", maxLines = 1, softWrap = false) },
-            )
-            activeStores.forEach { st ->
-              FilterChip(
-                selected = fromStoreId == st.id,
-                onClick = {
-                  fromStoreId = st.id
-                  if (toStoreId == st.id) {
-                    toStoreId = activeStores.firstOrNull { it.id != st.id }?.id
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Box(modifier = Modifier.weight(1f)) {
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(enabled = activeStores.size > 1) { showOriginMenu = true }
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      text = "Origen",
+                      style = MaterialTheme.typography.labelSmall,
+                      fontSize = 10.sp,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                      text = originLabel,
+                      style = MaterialTheme.typography.bodySmall,
+                      fontWeight = FontWeight.SemiBold,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
                   }
-                  cartLines.clear()
-                  formError = null
-                },
-                label = { Text(st.name, maxLines = 1, softWrap = false) },
+                  if (activeStores.size > 1) {
+                    Icon(Icons.Outlined.ArrowDropDown, contentDescription = "Cambiar origen", modifier = Modifier.size(18.dp))
+                  }
+                }
+                DropdownMenu(expanded = showOriginMenu, onDismissRequest = { showOriginMenu = false }) {
+                  DropdownMenuItem(
+                    text = { Text("Almacén general") },
+                    onClick = {
+                      showOriginMenu = false
+                      fromStoreId = null
+                      if (toStoreId == null) toStoreId = activeStores.firstOrNull()?.id
+                      cartLines.clear()
+                      formError = null
+                    },
+                  )
+                  activeStores.forEach { st ->
+                    DropdownMenuItem(
+                      text = { Text(st.name) },
+                      onClick = {
+                        showOriginMenu = false
+                        fromStoreId = st.id
+                        if (toStoreId == st.id) {
+                          toStoreId = activeStores.firstOrNull { it.id != st.id }?.id
+                        }
+                        cartLines.clear()
+                        formError = null
+                      },
+                    )
+                  }
+                }
+              }
+
+              Icon(
+                imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                contentDescription = null,
+                tint = nexo.mediumBlue,
+                modifier = Modifier.size(16.dp),
               )
+
+              Box(modifier = Modifier.weight(1f)) {
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(enabled = destCandidates.size > 1) { showDestMenu = true }
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      text = "Destino",
+                      style = MaterialTheme.typography.labelSmall,
+                      fontSize = 10.sp,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                      text = destLabel,
+                      style = MaterialTheme.typography.bodySmall,
+                      fontWeight = FontWeight.SemiBold,
+                      color = if (destCandidates.isEmpty()) nexo.loss else MaterialTheme.colorScheme.onSurface,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                  if (destCandidates.size > 1) {
+                    Icon(Icons.Outlined.ArrowDropDown, contentDescription = "Cambiar destino", modifier = Modifier.size(18.dp))
+                  }
+                }
+                DropdownMenu(expanded = showDestMenu, onDismissRequest = { showDestMenu = false }) {
+                  destCandidates.forEach { st ->
+                    DropdownMenuItem(
+                      text = { Text(st.name) },
+                      onClick = {
+                        showDestMenu = false
+                        toStoreId = st.id
+                        formError = null
+                      },
+                    )
+                  }
+                }
+              }
             }
           }
 
-          Text("Tienda destino:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-          val destCandidates = activeStores.filter { it.id != fromStoreId }
           if (destCandidates.isEmpty()) {
             Text(
               text = "Crea al menos una tienda activa distinta al origen para transferir.",
               style = MaterialTheme.typography.bodySmall,
               color = nexo.loss,
             )
-          } else {
+          }
+
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, nexo.cardBorder),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
+          ) {
             Row(
-              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp),
+              verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-              destCandidates.forEach { st ->
-                FilterChip(
-                  selected = toStoreId == st.id,
-                  onClick = {
-                    toStoreId = st.id
-                    formError = null
-                  },
-                  label = { Text(st.name, maxLines = 1, softWrap = false) },
+              Icon(
+                imageVector = Icons.Outlined.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+              )
+              Box(
+                modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+                contentAlignment = Alignment.CenterStart,
+              ) {
+                if (search.isEmpty()) {
+                  Text(
+                    text = "Buscar o escanear producto...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                BasicTextField(
+                  value = search,
+                  onValueChange = { search = it },
+                  singleLine = true,
+                  textStyle = TextStyle(
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 13.sp,
+                  ),
+                  cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                  modifier = Modifier.fillMaxWidth().testTag("transfer_search_input"),
+                )
+              }
+              ClearTextButton(value = search, onClear = { search = "" })
+              IconButton(
+                onClick = { showScanner = true },
+                modifier = Modifier.size(40.dp).minimumInteractiveComponentSize().testTag("transfer_scan_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.QrCodeScanner,
+                  contentDescription = "Escanear producto",
+                  modifier = Modifier.size(18.dp),
                 )
               }
             }
           }
-
-          HorizontalDivider()
-
-          OutlinedTextField(
-            value = search,
-            onValueChange = { search = it },
-            label = { Text("Buscar o escanear producto") },
-            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-            trailingIcon = {
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                ClearTextButton(value = search, onClear = { search = "" })
-                IconButton(
-                  onClick = { showScanner = true },
-                  modifier = Modifier.size(48.dp).testTag("transfer_scan_button"),
-                ) {
-                  Icon(Icons.Outlined.QrCodeScanner, contentDescription = "Escanear producto")
-                }
-              }
-            },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("transfer_search_input"),
-          )
 
           LazyColumn(
             modifier = Modifier.fillMaxWidth().heightIn(max = 170.dp),

@@ -731,14 +731,27 @@ class NexoViewModel(
   val scannedProductCode: StateFlow<String?> = _scannedProductCode.asStateFlow()
 
   private var purchaseEntryDialogOpen: Boolean = false
+  private var transferDialogOpen: Boolean = false
+
+  private val _scannedTransferCode = MutableStateFlow<String?>(null)
+  val scannedTransferCode: StateFlow<String?> = _scannedTransferCode.asStateFlow()
 
   fun setPurchaseEntryDialogOpen(open: Boolean) {
     purchaseEntryDialogOpen = open
     if (!open) _scannedProductCode.value = null
   }
 
+  fun setTransferDialogOpen(open: Boolean) {
+    transferDialogOpen = open
+    if (!open) _scannedTransferCode.value = null
+  }
+
   fun clearScannedProductCode() {
     _scannedProductCode.value = null
+  }
+
+  fun clearScannedTransferCode() {
+    _scannedTransferCode.value = null
   }
 
   fun setCurrentRoute(route: String) {
@@ -747,29 +760,40 @@ class NexoViewModel(
 
   /** Procesa un código leído por la pistola OTG (HID). */
   fun handleHardwareScan(code: String) {
-    if (appState.value.authState !is AuthGateState.Authenticated) return
-    if (appState.value.isSeller && currentRoute != "sales") return
-    val product = appState.value.products.firstOrNull {
-      it.code.equals(code, ignoreCase = true)
+    val st = appState.value
+    if (st.authState !is AuthGateState.Authenticated) return
+    val cleanCode = code.trim()
+    if (cleanCode.isEmpty()) return
+    val product = st.products.firstOrNull {
+      it.code.equals(cleanCode, ignoreCase = true)
     }
     if (product != null) {
       when (currentRoute) {
         "sales" -> {
-          notify("Producto: ${product.name}")
-          addToSaleCart(product)
+          if (st.canSell || !st.isServerMode) {
+            notify("Producto: ${product.name}")
+            addToSaleCart(product)
+          }
         }
         "inventory" -> {
-          notify("Producto: ${product.name}")
-          _scannedInventoryProduct.value = product
+          if (transferDialogOpen) {
+            notify("Transferir: ${product.name}")
+            _scannedTransferCode.value = cleanCode
+          } else if (st.canViewInventoryTab || st.canManageCatalog || !st.isServerMode) {
+            notify("Producto: ${product.name}")
+            _scannedInventoryProduct.value = product
+          }
         }
         "shift_close" -> {
-          notify("Producto: ${product.name}")
-          _scannedCloseProduct.value = product
+          if (st.canCloseSelfShift || st.canAuditClosing || !st.isServerMode) {
+            notify("Producto: ${product.name}")
+            _scannedCloseProduct.value = product
+          }
         }
         "finance" -> {
           if (purchaseEntryDialogOpen) {
             notify("Producto: ${product.name}")
-            _scannedProductCode.value = code
+            _scannedProductCode.value = cleanCode
           }
         }
       }
@@ -777,10 +801,17 @@ class NexoViewModel(
       when (currentRoute) {
         "finance" -> {
           if (purchaseEntryDialogOpen) {
-            _scannedProductCode.value = code
+            _scannedProductCode.value = cleanCode
           }
         }
-        else -> notify("Código $code no encontrado")
+        "inventory" -> {
+          if (transferDialogOpen) {
+            _scannedTransferCode.value = cleanCode
+          } else {
+            notify("Código $cleanCode no encontrado")
+          }
+        }
+        else -> notify("Código $cleanCode no encontrado")
       }
     }
   }
@@ -2888,9 +2919,15 @@ class NexoViewModel(
     }
   }
 
-  fun reloadSaleDetail(saleId: Long, onLoaded: (SaleWithItems) -> Unit = {}) {
-    val manager = syncManager ?: return
-    if (saleId <= 0L) return
+  fun reloadSaleDetail(saleId: Long, onLoaded: (SaleWithItems?) -> Unit = {}) {
+    val manager = syncManager ?: run {
+      onLoaded(null)
+      return
+    }
+    if (saleId <= 0L) {
+      onLoaded(null)
+      return
+    }
     viewModelScope.launch {
       manager.loadSaleDetail(saleId)
         .onSuccess { detail ->
@@ -2902,10 +2939,12 @@ class NexoViewModel(
             onLoaded(mapped)
           } else {
             notify("El servidor no devolvió líneas de productos para esta venta.")
+            onLoaded(null)
           }
         }
         .onFailure {
           notify(it.message ?: "No se pudo cargar el detalle de la venta")
+          onLoaded(null)
         }
     }
   }

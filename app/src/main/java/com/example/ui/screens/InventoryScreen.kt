@@ -183,6 +183,9 @@ fun InventoryScreen(
   onSaveTransferPdf: (Context, Uri, ServerAssignmentDto) -> Unit = { _, _, _ -> },
   onShareTransferPdf: (ServerAssignmentDto) -> Unit = {},
   onPrintTransferPdf: (Context, ServerAssignmentDto) -> Unit = { _, _ -> },
+  scannedTransferCode: String? = null,
+  onClearScannedTransferCode: () -> Unit = {},
+  onTransferDialogVisibilityChanged: (Boolean) -> Unit = {},
   onMessage: (String) -> Unit = {},
 ) {
   val nexo = LocalNexoColors.current
@@ -232,6 +235,12 @@ fun InventoryScreen(
   }
   var selectedReceiptTransfer by remember { mutableStateOf<ServerAssignmentDto?>(null) }
   var showTransferDialog by remember { mutableStateOf(false) }
+  LaunchedEffect(showTransferDialog) {
+    onTransferDialogVisibilityChanged(showTransferDialog)
+  }
+  androidx.compose.runtime.DisposableEffect(Unit) {
+    onDispose { onTransferDialogVisibilityChanged(false) }
+  }
   var showShrinkageDialog by remember { mutableStateOf(false) }
   var preselectedShrinkageProduct by remember { mutableStateOf<ProductEntity?>(null) }
 
@@ -1357,6 +1366,8 @@ fun InventoryScreen(
       state = state,
       activeStores = activeStores,
       isBusy = isBusy,
+      scannedTransferCode = scannedTransferCode,
+      onClearScannedTransferCode = onClearScannedTransferCode,
       onDismiss = { showTransferDialog = false },
       onConfirmTransfer = { fromStoreId, toStoreId, items, notes ->
         onPostInventoryTransfer(fromStoreId, toStoreId, items, notes) {

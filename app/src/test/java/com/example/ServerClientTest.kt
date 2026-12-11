@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -1224,6 +1225,65 @@ class ServerClientTest {
       assertEquals(0, manager.pendingOpsFlow.first().size)
     } finally {
       serverPrefs.disconnectServer()
+      server.stop(0)
+    }
+  }
+
+  @Test
+  fun `uploadProductImage falls back to image_base64 on 400 and getSaleById parses nested product items`() = runBlocking {
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    var sawJsonBase64 = false
+    var hitItemsEndpoint = false
+
+    server.createContext("/products/21/image") { ex ->
+      val contentType = ex.requestHeaders.getFirst("Content-Type").orEmpty()
+      val bodyText = ex.requestBody.bufferedReader().readText()
+      if (contentType.contains("multipart/form-data", ignoreCase = true)) {
+        val err = """{"detail":"Expected JSON payload"}"""
+        ex.sendResponseHeaders(400, err.toByteArray().size.toLong())
+        ex.responseBody.use { it.write(err.toByteArray()) }
+      } else if (contentType.contains("application/json", ignoreCase = true) && bodyText.contains("image_base64")) {
+        sawJsonBase64 = true
+        val ok = """{"image_url":"/media/products/21_b64.jpg"}"""
+        ex.sendResponseHeaders(200, ok.toByteArray().size.toLong())
+        ex.responseBody.use { it.write(ok.toByteArray()) }
+      } else {
+        ex.sendResponseHeaders(404, 0)
+      }
+    }
+
+    server.createContext("/sales/909/items") { ex ->
+      hitItemsEndpoint = true
+      val itemsJson = """[{"id":11,"product":{"id":33,"code":"MART-01","name":"Martillo"},"quantity":3,"unit_price":15.50,"total":46.50,"returned_quantity":1}]"""
+      ex.sendResponseHeaders(200, itemsJson.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(itemsJson.toByteArray()) }
+    }
+    server.createContext("/sales/909") { ex ->
+      val saleJson = """{"id":909,"receipt_number":"V-0909","total_cents":4650,"payment_method":"Efectivo","returned_cents":1550}"""
+      ex.sendResponseHeaders(200, saleJson.toByteArray().size.toLong())
+      ex.responseBody.use { it.write(saleJson.toByteArray()) }
+    }
+    server.start()
+
+    try {
+      val baseUrl = "http://127.0.0.1:${server.address.port}"
+      val client = NexoApiClient()
+      val fakeJpg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+      val uploaded = client.uploadProductImage(baseUrl, "tok", 21L, fakeJpg, null).getOrThrow()
+      assertTrue(sawJsonBase64)
+      assertEquals("/media/products/21_b64.jpg", uploaded)
+
+      val saleDetail = client.getSaleById(baseUrl, "tok", 909L).getOrThrow()
+      assertNotNull(saleDetail)
+      assertTrue(hitItemsEndpoint)
+      assertEquals(1, saleDetail!!.items.size)
+      assertEquals(33L, saleDetail.items[0].productId)
+      assertEquals("MART-01", saleDetail.items[0].productCodeSnapshot)
+      assertEquals("Martillo", saleDetail.items[0].productNameSnapshot)
+      assertEquals(1550L, saleDetail.items[0].unitPriceCents)
+      assertEquals(4650L, saleDetail.items[0].lineTotalCents)
+      assertEquals(1.0, saleDetail.items[0].returnedQuantity, 0.001)
+    } finally {
       server.stop(0)
     }
   }

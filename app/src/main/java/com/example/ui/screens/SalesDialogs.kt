@@ -784,6 +784,7 @@ fun SaleReturnDialog(
   shiftCashAvailableCents: Long,
   shiftTransferAvailableCents: Long,
   isBusy: Boolean,
+  isLoadingItems: Boolean = false,
   showShiftBalanceWarning: Boolean = true,
   onReloadItems: (() -> Unit)? = null,
   onDismiss: () -> Unit,
@@ -795,8 +796,11 @@ fun SaleReturnDialog(
   val returnableItems = remember(saleWithItems) {
     saleWithItems.items.filter { it.remainingReturnableQuantity > 0.0001 }
   }
+  val returnableKey = remember(returnableItems) {
+    returnableItems.map { "${it.id}:${it.productId}:${it.remainingReturnableQuantity}" }
+  }
 
-  val qtyInputs = remember(saleWithItems.sale.id, returnableItems.size) {
+  val qtyInputs = remember(saleWithItems.sale.id, returnableKey) {
     mutableStateMapOf<Long, String>().apply {
       returnableItems.forEach { item ->
         val defaultQty = if (returnableItems.size == 1 && item.remainingReturnableQuantity <= 1.0001) {
@@ -808,7 +812,7 @@ fun SaleReturnDialog(
       }
     }
   }
-  val restockFlags = remember(saleWithItems.sale.id, returnableItems.size) {
+  val restockFlags = remember(saleWithItems.sale.id, returnableKey) {
     mutableStateMapOf<Long, Boolean>().apply {
       returnableItems.forEach { put(it.id, true) }
     }
@@ -912,15 +916,15 @@ fun SaleReturnDialog(
           ) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
               Text(
-                text = if (s.isFullyReturned) {
-                  "Todos los productos de esta venta ya fueron devueltos."
-                } else {
-                  "Esta venta no tiene líneas de productos cargadas todavía."
+                text = when {
+                  s.isFullyReturned -> "Todos los productos de esta venta ya fueron devueltos."
+                  isLoadingItems -> "Cargando productos de la venta desde el servidor..."
+                  else -> "Esta venta no tiene líneas de productos cargadas todavía."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface,
               )
-              if (!s.isFullyReturned && onReloadItems != null && s.id > 0L) {
+              if (!s.isFullyReturned && !isLoadingItems && onReloadItems != null && s.id > 0L) {
                 OutlinedButton(
                   onClick = onReloadItems,
                   enabled = !isBusy,

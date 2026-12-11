@@ -1181,46 +1181,46 @@ fun DashboardScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
             }
-            FlowRow(
+            Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
-              verticalArrangement = Arrangement.spacedBy(8.dp),
-              maxItemsInEachRow = 2,
+              verticalAlignment = Alignment.CenterVertically,
             ) {
               if (state.canSell) {
                 Button(
                   onClick = onNavigateToSales,
-                  shape = RoundedCornerShape(12.dp),
-                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                  modifier = Modifier.weight(1f).widthIn(min = 136.dp).heightIn(min = 48.dp).testTag("seller_quick_sales_button"),
+                  shape = RoundedCornerShape(10.dp),
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                  modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("seller_quick_sales_button"),
                 ) {
-                  Icon(Icons.Outlined.PointOfSale, contentDescription = null, modifier = Modifier.size(18.dp))
-                  Spacer(Modifier.width(6.dp))
-                  Text("Ir a Ventas", fontSize = 12.sp, lineHeight = 15.sp, maxLines = 2, textAlign = TextAlign.Center)
+                  Icon(Icons.Outlined.PointOfSale, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(Modifier.width(4.dp))
+                  Text("Ventas", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
               }
               if (state.canViewInventoryTab) {
                 Button(
                   onClick = onNavigateToInventory,
-                  shape = RoundedCornerShape(12.dp),
-                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                  modifier = Modifier.weight(1f).widthIn(min = 136.dp).heightIn(min = 48.dp).testTag("operator_quick_inventory_button"),
+                  shape = RoundedCornerShape(10.dp),
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                  modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("operator_quick_inventory_button"),
                 ) {
-                  Icon(Icons.Outlined.Inventory2, contentDescription = null, modifier = Modifier.size(18.dp))
-                  Spacer(Modifier.width(6.dp))
-                  Text("Inventario", fontSize = 12.sp, lineHeight = 15.sp, maxLines = 2, textAlign = TextAlign.Center)
+                  Icon(Icons.Outlined.Inventory2, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(Modifier.width(4.dp))
+                  Text("Inventario", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
               }
-              if (state.canCreateExpense) {
+              if (state.canCreateExpense || state.canWriteWarehouse) {
+                val quickLabel = if (state.canCreateExpense) "Gastos" else "Entradas"
                 OutlinedButton(
                   onClick = onNavigateToExpenses,
-                  shape = RoundedCornerShape(12.dp),
-                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                  modifier = Modifier.weight(1f).widthIn(min = 136.dp).heightIn(min = 48.dp).testTag("seller_quick_expenses_button"),
+                  shape = RoundedCornerShape(10.dp),
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                  modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("seller_quick_expenses_button"),
                 ) {
-                  Icon(Icons.AutoMirrored.Outlined.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
-                  Spacer(Modifier.width(6.dp))
-                  Text("Gastos", fontSize = 12.sp, lineHeight = 15.sp, maxLines = 2, textAlign = TextAlign.Center)
+                  Icon(Icons.AutoMirrored.Outlined.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(Modifier.width(4.dp))
+                  Text(quickLabel, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
               }
             }

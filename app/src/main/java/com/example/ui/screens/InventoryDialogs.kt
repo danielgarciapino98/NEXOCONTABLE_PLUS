@@ -411,6 +411,7 @@ fun ProductFormDialog(
             size = 64.dp,
             serverBaseUrl = serverBaseUrl,
             authToken = authToken,
+            cacheKeyHint = existing?.updatedAt ?: 0L,
           )
           Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

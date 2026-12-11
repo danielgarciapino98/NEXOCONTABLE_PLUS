@@ -852,7 +852,13 @@ object ServerJsonParser {
       "file_url",
       "thumbnailUrl",
       "thumbnail_url",
-    ) ?: cleanOptionalString(obj, "imageName", "image_name")?.let { imgName ->
+      "avatarUrl",
+      "avatar_url",
+    ) ?: obj.optJSONObject("image")?.let { imgObj ->
+      cleanOptionalString(imgObj, "url", "image_url", "path")
+    } ?: cleanOptionalString(obj, "image")?.takeIf {
+      it.startsWith("/") || it.startsWith("http", ignoreCase = true) || it.startsWith("data:", ignoreCase = true)
+    } ?: cleanOptionalString(obj, "imageName", "image_name")?.let { imgName ->
       if (imgName.startsWith("/") || imgName.startsWith("http", ignoreCase = true)) imgName else "/media/$imgName"
     } ?: cleanOptionalString(obj, "image_base64", "imageBase64")?.let { b64 ->
       if (b64.startsWith("data:", ignoreCase = true)) b64 else "data:image/jpeg;base64,$b64"
@@ -1305,7 +1311,11 @@ object ServerJsonParser {
     if (trimmed.isEmpty() || trimmed == "null" || trimmed == "{}") return null
     val root = JSONObject(trimmed)
     val saleObj = root.optJSONObject("sale") ?: root.optJSONObject("data") ?: root
-    val rootItems = root.optJSONArray("items") ?: root.optJSONArray("sale_items") ?: root.optJSONArray("lines")
+    val rootItems = root.optJSONArray("items")
+      ?: root.optJSONArray("sale_items")
+      ?: root.optJSONArray("saleItems")
+      ?: root.optJSONArray("lines")
+      ?: root.optJSONArray("sale_lines")
     val parsed = parseSaleObject(saleObj) ?: return null
     return if (parsed.items.isEmpty() && rootItems != null && rootItems.length() > 0) {
       parsed.copy(items = parseSaleItemsArray(parsed.id, rootItems))
@@ -1314,12 +1324,50 @@ object ServerJsonParser {
     }
   }
 
+  fun parseSaleItemsResponse(saleId: Long, json: String): List<ServerSaleItemDto> {
+    val trimmed = json.trim()
+    if (trimmed.isEmpty() || trimmed == "null" || trimmed == "{}") return emptyList()
+    val arr = if (trimmed.startsWith("[")) {
+      JSONArray(trimmed)
+    } else {
+      val root = JSONObject(trimmed)
+      val inner = root.optJSONObject("sale") ?: root.optJSONObject("data") ?: root
+      inner.optJSONArray("items")
+        ?: inner.optJSONArray("sale_items")
+        ?: inner.optJSONArray("saleItems")
+        ?: inner.optJSONArray("lines")
+        ?: inner.optJSONArray("sale_lines")
+        ?: JSONArray()
+    }
+    return parseSaleItemsArray(saleId, arr)
+  }
+
+  private fun jsonMoneyAsCents(obj: JSONObject, centsKeys: List<String>, decimalKeys: List<String>): Long? {
+    for (k in centsKeys) {
+      jsonLongOrNull(obj, k)?.let { return it }
+    }
+    for (k in decimalKeys) {
+      if (obj.has(k) && !obj.isNull(k)) {
+        val raw = obj.opt(k)
+        val dbl = when (raw) {
+          is Number -> raw.toDouble()
+          is String -> raw.trim().replace(",", ".").toDoubleOrNull()
+          else -> null
+        }
+        if (dbl != null && dbl.isFinite()) return kotlin.math.round(dbl * 100.0).toLong()
+      }
+    }
+    return null
+  }
+
   private fun parseSaleItemsArray(saleId: Long, itemsArr: JSONArray): List<ServerSaleItemDto> = buildList {
     for (j in 0 until itemsArr.length()) {
       val it = itemsArr.optJSONObject(j) ?: continue
+      val nestedProduct = it.optJSONObject("product")
       val pid = jsonLongOrNull(it, "product_id")
         ?: jsonLongOrNull(it, "productId")
         ?: jsonLongOrNull(it, "id_product")
+        ?: nestedProduct?.let { jsonLongOrNull(it, "id") ?: jsonLongOrNull(it, "product_id") }
         ?: 0L
       val itemId = jsonLongOrNull(it, "id") ?: jsonLongOrNull(it, "sale_item_id") ?: 0L
       val codeSnap = cleanOptionalString(
@@ -1328,36 +1376,40 @@ object ServerJsonParser {
         "product_code_snapshot",
         "code",
         "product_code",
-      ).orEmpty()
+      ) ?: nestedProduct?.let { cleanOptionalString(it, "code", "product_code") }.orEmpty()
       val nameSnap = cleanOptionalString(
         it,
         "productNameSnapshot",
         "product_name_snapshot",
         "name",
         "product_name",
-      ).orEmpty()
+      ) ?: nestedProduct?.let { cleanOptionalString(it, "name", "product_name") }.orEmpty()
       if (pid <= 0L && codeSnap.isBlank() && nameSnap.isBlank() && itemId <= 0L) continue
       val qty = it.optDouble("quantity", it.optDouble("qty", 0.0))
       val retQty = it.optDouble(
         "returnedQuantity",
         it.optDouble("returned_quantity", it.optDouble("qty_returned", 0.0)),
       )
-      val unitPrice = jsonLongOrNull(it, "unitPriceCents")
-        ?: jsonLongOrNull(it, "unit_price_cents")
-        ?: jsonLongOrNull(it, "price_cents")
-        ?: 0L
-      val unitCost = jsonLongOrNull(it, "unitCostCents")
-        ?: jsonLongOrNull(it, "unit_cost_cents")
-        ?: jsonLongOrNull(it, "cost_cents")
-        ?: 0L
-      val lineTotal = jsonLongOrNull(it, "lineTotalCents")
-        ?: jsonLongOrNull(it, "line_total_cents")
-        ?: jsonLongOrNull(it, "total_cents")
-        ?: kotlin.math.round(unitPrice * qty).toLong()
-      val lineCost = jsonLongOrNull(it, "lineCostCents")
-        ?: jsonLongOrNull(it, "line_cost_cents")
-        ?: jsonLongOrNull(it, "cost_total_cents")
-        ?: kotlin.math.round(unitCost * qty).toLong()
+      val unitPrice = jsonMoneyAsCents(
+        it,
+        centsKeys = listOf("unitPriceCents", "unit_price_cents", "price_cents"),
+        decimalKeys = listOf("unit_price", "unitPrice", "price"),
+      ) ?: 0L
+      val unitCost = jsonMoneyAsCents(
+        it,
+        centsKeys = listOf("unitCostCents", "unit_cost_cents", "cost_cents"),
+        decimalKeys = listOf("unit_cost", "unitCost", "cost"),
+      ) ?: 0L
+      val lineTotal = jsonMoneyAsCents(
+        it,
+        centsKeys = listOf("lineTotalCents", "line_total_cents", "total_cents"),
+        decimalKeys = listOf("line_total", "lineTotal", "total", "subtotal"),
+      ) ?: kotlin.math.round(unitPrice * qty).toLong()
+      val lineCost = jsonMoneyAsCents(
+        it,
+        centsKeys = listOf("lineCostCents", "line_cost_cents", "cost_total_cents"),
+        decimalKeys = listOf("line_cost", "lineCost"),
+      ) ?: kotlin.math.round(unitCost * qty).toLong()
       add(
         ServerSaleItemDto(
           id = itemId,
@@ -1380,7 +1432,9 @@ object ServerJsonParser {
     val saleId = jsonLongOrNull(obj, "id") ?: jsonLongOrNull(obj, "sale_id") ?: return null
     val itemsArr = obj.optJSONArray("items")
       ?: obj.optJSONArray("sale_items")
+      ?: obj.optJSONArray("saleItems")
       ?: obj.optJSONArray("lines")
+      ?: obj.optJSONArray("sale_lines")
       ?: obj.optJSONArray("saleLines")
       ?: obj.optJSONArray("details")
       ?: obj.optJSONArray("products")

@@ -2481,6 +2481,11 @@ class NexoRepository(
             File(path).exists()
         }
         val resolvedImagePath = remoteImg ?: localExisting
+        val resolvedUpdatedAt = if (resolvedImagePath != existing?.imagePath && !resolvedImagePath.isNullOrBlank()) {
+          maxOf(sp.updatedAt, System.currentTimeMillis())
+        } else {
+          sp.updatedAt
+        }
         ProductEntity(
           id = sp.id,
           code = sp.code.trim().uppercase(),
@@ -2494,7 +2499,7 @@ class NexoRepository(
           imagePath = resolvedImagePath,
           isActive = sp.isActive,
           createdAt = existing?.createdAt ?: sp.updatedAt,
-          updatedAt = sp.updatedAt,
+          updatedAt = resolvedUpdatedAt,
         )
       }
       if (fullReplace) {
@@ -2567,6 +2572,8 @@ class NexoRepository(
 
   suspend fun replaceSyncedSales(serverSales: List<ServerSaleDto>) {
     db.withTransaction {
+      val prevSalesById = saleDao.getAllSales().associateBy { it.id }
+      val prevItemsBySaleId = saleDao.getAllSaleItems().groupBy { it.saleId }
       saleDao.deleteAllItems()
       saleDao.deleteAllSales()
       if (serverSales.isNotEmpty()) {
@@ -2600,20 +2607,30 @@ class NexoRepository(
           }
         )
         val syncedItems = serverSales.flatMap { s ->
-          s.items.mapIndexed { idx, it ->
-            SaleItemEntity(
-              id = if (it.id > 0L) it.id else (s.id * 1000L + idx + 1L),
-              saleId = s.id,
-              productId = it.productId,
-              productCodeSnapshot = it.productCodeSnapshot,
-              productNameSnapshot = it.productNameSnapshot,
-              quantity = it.quantity,
-              unitPriceCents = it.unitPriceCents,
-              unitCostCents = it.unitCostCents,
-              lineTotalCents = it.lineTotalCents,
-              lineCostCents = it.lineCostCents,
-              returnedQuantity = it.returnedQuantity,
-            )
+          if (s.items.isNotEmpty()) {
+            s.items.mapIndexed { idx, it ->
+              SaleItemEntity(
+                id = if (it.id > 0L) it.id else (s.id * 1000L + idx + 1L),
+                saleId = s.id,
+                productId = it.productId,
+                productCodeSnapshot = it.productCodeSnapshot,
+                productNameSnapshot = it.productNameSnapshot,
+                quantity = it.quantity,
+                unitPriceCents = it.unitPriceCents,
+                unitCostCents = it.unitCostCents,
+                lineTotalCents = it.lineTotalCents,
+                lineCostCents = it.lineCostCents,
+                returnedQuantity = it.returnedQuantity,
+              )
+            }
+          } else {
+            val prevSale = prevSalesById[s.id]
+            val prevItems = prevItemsBySaleId[s.id].orEmpty()
+            if (prevSale != null && prevItems.isNotEmpty() && prevSale.returnedCents == s.returnedCents) {
+              prevItems
+            } else {
+              emptyList()
+            }
           }
         }
         if (syncedItems.isNotEmpty()) {

@@ -55,23 +55,28 @@ fun evaluateShiftCuadre(
     !hasExcess &&
     hasMissing &&
     stockValueCents < 0L &&
-    cashDiffCents >= 0L &&
-    transferDiffCents >= 0L &&
     moneyDiff > 0L &&
     abs(netBalance) <= 1L
+  val isChannelSwapOnly = !isExact &&
+    !hasStockDiff &&
+    hasMoneyDiff &&
+    abs(netBalance) <= 1L
+  val isCompensated = isPhysicalCountCuadre || isChannelSwapOnly
   val status = when {
     isExact -> ShiftCuadreStatus.EXACT
-    isPhysicalCountCuadre -> ShiftCuadreStatus.COMPENSATED
+    isCompensated -> ShiftCuadreStatus.COMPENSATED
     else -> ShiftCuadreStatus.DISCREPANCY
   }
   val reason = when {
     isExact -> ""
     isPhysicalCountCuadre ->
-      "La salida física de mercancía (incluyendo ventas sin usar el teléfono) coincide exactamente con el efectivo + transferencias + gastos + mermas"
+      "La salida física de mercancía (ventas sin usar el teléfono / faltantes) se compensa con el dinero total contado (Efectivo + Transferencias)"
+    isChannelSwapOnly ->
+      "El total de dinero (Efectivo + Transferencias) cuadra en equilibrio neto con las ventas esperadas, con cruce entre canales de pago"
     hasExcess ->
       "Hay mercancía de más en el conteo físico; el sobrante físico siempre es descuadre"
-    hasMissing && moneyDiff == 0L ->
-      "Falta mercancía en el conteo físico sin dinero contado que respalde su salida"
+    hasMissing && moneyDiff <= 0L ->
+      "Falta mercancía en el conteo físico sin dinero contado suficiente que respalde su salida"
     hasMissing && hasMoneyDiff ->
       "La salida física de mercancía no coincide con el efectivo + transferencias + gastos + mermas"
     else ->
@@ -84,11 +89,56 @@ fun evaluateShiftCuadre(
     stockValueCents = stockValueCents,
     netBalanceCents = netBalance,
     status = status,
-    isBalanced = isExact || isPhysicalCountCuadre,
-    isCompensated = isPhysicalCountCuadre,
+    isBalanced = isExact || isCompensated,
+    isCompensated = isCompensated,
     isStockEvaluatedAtSalePrice = atSalePrice,
     reason = reason,
   )
+}
+
+fun buildShiftInconsistencies(
+  cashDiffCents: Long,
+  transferDiffCents: Long,
+  missingUnits: Double,
+  excessUnits: Double,
+  stockValueCents: Long,
+  currencySymbol: String,
+): List<String> = buildList {
+  if (cashDiffCents < 0L) {
+    add("Efectivo: Faltante de ${Formatters.formatMoney(abs(cashDiffCents), currencySymbol)}")
+  } else if (cashDiffCents > 0L) {
+    add("Efectivo: Sobrante de ${Formatters.formatMoney(cashDiffCents, currencySymbol)}")
+  }
+  if (transferDiffCents < 0L) {
+    add("Transferencias: Faltante de ${Formatters.formatMoney(abs(transferDiffCents), currencySymbol)}")
+  } else if (transferDiffCents > 0L) {
+    add("Transferencias: Sobrante de ${Formatters.formatMoney(transferDiffCents, currencySymbol)}")
+  }
+  if (missingUnits > 0.0001) {
+    val valNote = if (stockValueCents < 0L) " (${Formatters.formatMoney(-stockValueCents, currencySymbol)})" else ""
+    add("Mercancía: Faltante sin baja de ${Formatters.formatQuantity(missingUnits)} u.$valNote")
+  }
+  if (excessUnits > 0.0001) {
+    add("Mercancía: Sobrante físico de ${Formatters.formatQuantity(excessUnits)} u.")
+  }
+}
+
+fun mergeShiftNotesWithInconsistencies(
+  userNotes: String,
+  inconsistencies: List<String>,
+  evaluation: ShiftBalanceEvaluation,
+  currencySymbol: String,
+): String {
+  val clean = userNotes.trim()
+  if (inconsistencies.isEmpty()) return clean
+  if (clean.contains("Inconsistencias:", ignoreCase = true)) return clean
+  val header = if (evaluation.isBalanced) {
+    "Cuadre neto en equilibrio (${Formatters.formatMoney(evaluation.netBalanceCents, currencySymbol, includeSign = true)}). Inconsistencias: "
+  } else {
+    "Descuadre neto (${Formatters.formatMoney(evaluation.netBalanceCents, currencySymbol, includeSign = true)}). Inconsistencias: "
+  }
+  val summary = header + inconsistencies.joinToString("; ")
+  return if (clean.isEmpty()) summary else "$clean\n$summary"
 }
 
 data class CurrencyOption(

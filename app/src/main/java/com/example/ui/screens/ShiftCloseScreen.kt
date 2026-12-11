@@ -91,7 +91,9 @@ import com.example.core.Formatters
 import com.example.core.ServerUiLabels
 import com.example.core.ShiftCuadreStatus
 import com.example.core.TicketPrinter
+import com.example.core.buildShiftInconsistencies
 import com.example.core.evaluateShiftCuadre
+import com.example.core.mergeShiftNotesWithInconsistencies
 import com.example.data.local.CashMovementType
 import com.example.data.local.ExpenseCategory
 import com.example.data.local.MovementType
@@ -656,6 +658,17 @@ fun ShiftCloseScreen(
   val hasDetailsCard = shiftExpenses.isNotEmpty() || shiftWriteOffMovements.isNotEmpty() || returnsCash > 0L || returnsTransfer > 0L
   val inventoryControlsIndex = if (hasDetailsCard) 4 else 3
 
+  val discrepancyLines = remember(cashDiff, transferDiff, missingUnits, excessUnits, stockValueCents, sym) {
+    buildShiftInconsistencies(
+      cashDiffCents = cashDiff,
+      transferDiffCents = transferDiff,
+      missingUnits = missingUnits,
+      excessUnits = excessUnits,
+      stockValueCents = stockValueCents,
+      currencySymbol = sym,
+    )
+  }
+
   fun submitCloseShift() {
     val breakdown = JSONArray().apply {
       denoms.forEach { d ->
@@ -674,30 +687,18 @@ fun ShiftCloseScreen(
     } else {
       emptyList()
     }
+    val persistedNotes = mergeShiftNotesWithInconsistencies(notes, discrepancyLines, cuadreEval, sym)
     onCloseShift(
       shift.id,
       counted,
       breakdown,
-      notes,
+      persistedNotes,
       stockValueCents,
       transferCents,
       adjustmentsToApply,
     ) {
       closedShiftId = shift.id
       showPreview = true
-    }
-  }
-
-  val discrepancyLines = remember(cashDiff, expectedTransfers, transferCents, transferDiff, missingUnits, excessUnits, sym) {
-    buildList {
-      if (cashDiff < 0L) add("• Efectivo: Faltante de ${Formatters.formatMoney(abs(cashDiff), sym)}")
-      if (cashDiff > 0L) add("• Efectivo: Sobrante de ${Formatters.formatMoney(cashDiff, sym)}")
-      if ((expectedTransfers > 0L || transferCents > 0L) && transferDiff != 0L) {
-        val lbl = if (transferDiff < 0L) "Faltante" else "Sobrante"
-        add("• Transferencias: $lbl de ${Formatters.formatMoney(abs(transferDiff), sym)}")
-      }
-      if (missingUnits > 0.0001) add("• Mercancía: Faltante de ${Formatters.formatQuantity(missingUnits)} unidades")
-      if (excessUnits > 0.0001) add("• Mercancía: Sobrante de ${Formatters.formatQuantity(excessUnits)} unidades")
     }
   }
 
@@ -756,7 +757,7 @@ fun ShiftCloseScreen(
           }
           Button(
             onClick = {
-              if (!cuadreEval.isBalanced && discrepancyLines.isNotEmpty()) {
+              if (!cuadreEval.isBalanced || discrepancyLines.isNotEmpty()) {
                 showDiscrepancyConfirm = true
               } else {
                 submitCloseShift()
@@ -783,86 +784,27 @@ fun ShiftCloseScreen(
           colors = CardDefaults.cardColors(containerColor = nexo.navy),
           modifier = Modifier.fillMaxWidth(),
         ) {
-          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("RESUMEN DEL TURNO", color = Color.White, fontWeight = FontWeight.Bold)
-            Text("Fondo inicial: ${Formatters.formatMoney(shift.openingCashCents, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall)
-            Text("Ventas efectivo: ${Formatters.formatMoney(salesCash, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall)
-            if (manualIn > 0L) {
-              Text("Entradas caja: ${Formatters.formatMoney(manualIn, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall)
-            }
-            Text("Gastos del turno: ${Formatters.formatMoney(shiftExpenses.sumOf { it.amountCents }, sym)} (efectivo ${Formatters.formatMoney(expensesCash, sym)})", color = Color.White, style = MaterialTheme.typography.bodySmall)
-            if (purchasePaymentsCash > 0L) {
-              Text("Compras en efectivo: ${Formatters.formatMoney(purchasePaymentsCash, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall)
-            }
-            if (returnsCash > 0L) {
-              Text("Devoluciones en efectivo: -${Formatters.formatMoney(returnsCash, sym)}", color = Color(0xFFFCA5A5), style = MaterialTheme.typography.bodySmall)
-            }
-            if (manualOut > 0L) {
-              Text("Salidas caja: ${Formatters.formatMoney(manualOut, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall)
-            }
-            Text("Efectivo esperado en caja: ${Formatters.formatMoney(expectedCash, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-            Text(
-              text = "DIFERENCIA EFECTIVO: ${if (cashDiff == 0L) "Cuadrado" else if (cashDiff > 0L) "Sobrante ${Formatters.formatMoney(cashDiff, sym)}" else "Faltante ${Formatters.formatMoney(cashDiff, sym)}"}",
-              color = if (cashDiff < 0L) Color(0xFFFCA5A5) else if (cashDiff > 0L) Color(0xFFFDE68A) else nexo.profitContainer,
-              fontWeight = FontWeight.Bold,
-            )
-            HorizontalDivider(color = Color.White.copy(alpha = 0.18f), modifier = Modifier.padding(vertical = 4.dp))
-            Text("Ventas Transferencia / Transfermóvil: ${Formatters.formatMoney(salesTransfer, sym)}", color = Color(0xFFBFDBFE), style = MaterialTheme.typography.bodySmall)
-            if (returnsTransfer > 0L) {
-              Text("Devoluciones por transferencia: -${Formatters.formatMoney(returnsTransfer, sym)}", color = Color(0xFFFCA5A5), style = MaterialTheme.typography.bodySmall)
-            }
-            if (salesCard > 0L) {
-              Text("Ventas Tarjeta: ${Formatters.formatMoney(salesCard, sym)}", color = Color(0xFFBFDBFE), style = MaterialTheme.typography.bodySmall)
-            }
-            if (expectedTransfers > 0L || transferCents > 0L || transferDiff != 0L) {
+          Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("REFERENCIA INICIAL DEL SISTEMA (${shiftSales.size} ventas)", color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text("Fondo inicial: ${Formatters.formatMoney(shift.openingCashCents, sym)} • Ventas POS: ${Formatters.formatMoney(salesCash + salesTransfer + salesCard, sym)}", color = Color(0xFFCBD5E1), style = MaterialTheme.typography.bodySmall)
+            if (manualIn > 0L || manualOut > 0L || purchasePaymentsCash > 0L) {
               Text(
-                text = "DIF. TRANSFERENCIAS: ${if (transferDiff == 0L) "Cuadrado" else Formatters.formatMoney(transferDiff, sym, includeSign = true)}",
-                color = if (transferDiff < 0L) Color(0xFFFCA5A5) else Color(0xFFBFDBFE),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
+                text = "Caja manual: +${Formatters.formatMoney(manualIn, sym)} / -${Formatters.formatMoney(manualOut + purchasePaymentsCash, sym)}",
+                color = Color(0xFFCBD5E1),
+                style = MaterialTheme.typography.bodySmall,
               )
             }
-            Text("Entradas de mercancía: ${shiftPurchases.size} (${Formatters.formatMoney(shiftPurchases.sumOf { it.purchase.totalCents }, sym)})", color = Color.White, style = MaterialTheme.typography.bodySmall)
+            Text("Gastos del turno: ${Formatters.formatMoney(shiftExpenses.sumOf { it.amountCents }, sym)} (efectivo ${Formatters.formatMoney(expensesCash, sym)})", color = Color(0xFFCBD5E1), style = MaterialTheme.typography.bodySmall)
+            if (returnsCash > 0L || returnsTransfer > 0L) {
+              Text("Devoluciones: Efectivo -${Formatters.formatMoney(returnsCash, sym)} • Transf. -${Formatters.formatMoney(returnsTransfer, sym)}", color = Color(0xFFFCA5A5), style = MaterialTheme.typography.bodySmall)
+            }
+            Text("Efectivo esperado: ${Formatters.formatMoney(expectedCash, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+            Text("Transferencias esperadas: ${Formatters.formatMoney(expectedTransfers, sym)}", color = Color(0xFFBFDBFE), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
             if (shiftWriteOffUnits > 0.0) {
               Text(
-                text = "Bajas / mermas / consumos ($valuationLabel): -${Formatters.formatQuantity(shiftWriteOffUnits)} u. (-${Formatters.formatMoney(shiftWriteOffValuedCents, sym)})",
+                text = "Bajas / mermas ($valuationLabel): -${Formatters.formatQuantity(shiftWriteOffUnits)} u. (-${Formatters.formatMoney(shiftWriteOffValuedCents, sym)})",
                 color = Color(0xFFFCA5A5),
                 style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.SemiBold,
-              )
-            }
-            Text(
-              text = when {
-                missingUnits > 0.0001 || excessUnits > 0.0001 ->
-                  "MERCANCÍA ($valuationLabel): faltan ${Formatters.formatQuantity(missingUnits)} u. • sobran ${Formatters.formatQuantity(excessUnits)} u. • impacto ${Formatters.formatMoney(stockValueCents, sym, includeSign = true)}"
-                shiftWriteOffUnits > 0.0 ->
-                  "MERCANCÍA ($valuationLabel): Cuadrada (${Formatters.formatQuantity(shiftWriteOffUnits)} mermas registradas)"
-                else -> "MERCANCÍA: Cuadrada"
-              },
-              color = if (missingUnits > 0.0001 || excessUnits > 0.0001) Color(0xFFFCA5A5) else nexo.profitContainer,
-              fontWeight = FontWeight.Bold,
-              style = MaterialTheme.typography.labelMedium,
-            )
-            if (cuadreEval.status == ShiftCuadreStatus.COMPENSATED) {
-              Text(
-                text = "ESTADO: CUADRE POR CONTEO FÍSICO (salida = efectivo + transf. + gastos + mermas)",
-                color = nexo.profitContainer,
-                fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.labelSmall,
-              )
-            } else if (!cuadreEval.isBalanced) {
-              Text(
-                text = "ESTADO: DESCUADRE • Balance neto ($valuationLabel): ${Formatters.formatMoney(cuadreEval.netBalanceCents, sym, includeSign = true)}",
-                color = if (cuadreEval.netBalanceCents < 0L) Color(0xFFFCA5A5) else Color(0xFFFDE68A),
-                fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.labelSmall,
-              )
-            } else {
-              Text(
-                text = "ESTADO: CUADRE EXACTO (salida = efectivo + gastos + mermas)",
-                color = nexo.profitContainer,
-                fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.labelSmall,
               )
             }
           }
@@ -981,6 +923,8 @@ fun ShiftCloseScreen(
           valuationLabel = valuationLabel,
           missingUnits = missingUnits,
           excessUnits = excessUnits,
+          registeredSalesCents = salesCash + salesTransfer + salesCard,
+          countedTotalMoneyCents = counted + transferCents,
         )
       }
 
@@ -1127,12 +1071,24 @@ fun ShiftCloseScreen(
   if (showDiscrepancyConfirm) {
     AlertDialog(
       onDismissRequest = { showDiscrepancyConfirm = false },
-      title = { Text("¿Estás seguro que deseas cerrar?") },
+      title = {
+        Text(
+          if (cuadreEval.isBalanced) {
+            "Equilibrio neto con inconsistencias"
+          } else {
+            "¿Confirmar cierre con descuadre?"
+          }
+        )
+      },
       text = {
         Text(
-          "Hay un faltante o un sobrante en el cuadre:\n\n" +
-            discrepancyLines.joinToString("\n") +
-            "\n\n¿Deseas confirmar el cierre de turno de todas formas?"
+          (if (cuadreEval.isBalanced) {
+            "El balance neto cuadra en equilibrio, pero se registrarán estas inconsistencias:\n\n"
+          } else {
+            "Hay un descuadre neto de ${Formatters.formatMoney(cuadreEval.netBalanceCents, sym, includeSign = true)}:\n\n"
+          }) +
+            discrepancyLines.joinToString("\n") { "• $it" } +
+            "\n\n¿Deseas confirmar el cierre de turno?"
         )
       },
       confirmButton = {
@@ -1702,6 +1658,23 @@ private fun ServerShiftClosingScreen(
         missingUnits = invSummary.missingUnits,
       )
     }
+    val serverInconsistencies = remember(
+      cashDiff,
+      transferDiff,
+      invSummary.missingUnits,
+      invSummary.excessUnits,
+      invSummary.stockValueCents,
+      sym,
+    ) {
+      buildShiftInconsistencies(
+        cashDiffCents = cashDiff,
+        transferDiffCents = transferDiff,
+        missingUnits = invSummary.missingUnits,
+        excessUnits = invSummary.excessUnits,
+        stockValueCents = invSummary.stockValueCents,
+        currencySymbol = sym,
+      )
+    }
 
     LaunchedEffect(invSummary.diffIds.isEmpty()) {
       if (invSummary.diffIds.isEmpty() && showOnlyDiscrepancies) {
@@ -1812,8 +1785,8 @@ private fun ServerShiftClosingScreen(
                   invalidLine != null -> formError = "Cantidad física inválida en ${invalidLine.name}."
                   else -> {
                     formError = null
-                    val hasDiscrepancy = !cuadreEval.isBalanced
-                    if (hasDiscrepancy) {
+                    val hasDiscrepancyOrWarning = !cuadreEval.isBalanced || serverInconsistencies.isNotEmpty()
+                    if (hasDiscrepancyOrWarning) {
                       showFinalConfirm = true
                     } else {
                       val invMap = audit.inventory.associate { line ->
@@ -1996,6 +1969,8 @@ private fun ServerShiftClosingScreen(
             valuationLabel = valuationLabel,
             missingUnits = invSummary.missingUnits,
             excessUnits = invSummary.excessUnits,
+            registeredSalesCents = audit.salesTotalCents,
+            countedTotalMoneyCents = effectiveCashCents + effectiveTransferCents,
           )
         }
 
@@ -2206,15 +2181,23 @@ private fun ServerShiftClosingScreen(
       AlertDialog(
         onDismissRequest = { showFinalConfirm = false },
         title = {
-          Text("Confirmar cierre con diferencias")
+          Text(
+            if (cuadreEval.isBalanced) {
+              "Confirmar cierre con inconsistencias"
+            } else {
+              "Confirmar cierre con descuadre"
+            }
+          )
         },
         text = {
           Text(
-            "Diferencia efectivo: ${Formatters.formatMoney(cashDiff, sym, includeSign = true)}\n" +
-              "Diferencia transferencias: ${Formatters.formatMoney(transferDiff, sym, includeSign = true)}\n" +
-              "Productos con diferencia: ${invSummary.diffCount}\n" +
-              "Balance neto ($valuationLabel): ${Formatters.formatMoney(cuadreEval.netBalanceCents, sym, includeSign = true)}\n\n" +
-              "¿Deseas registrar el cierre contable de ${audit.storeName}?"
+            (if (cuadreEval.isBalanced) {
+              "El cuadre neto de ${audit.storeName} está en equilibrio (${Formatters.formatMoney(cuadreEval.netBalanceCents, sym, includeSign = true)}), pero se detectaron inconsistencias que quedarán registradas:\n\n"
+            } else {
+              "Descuadre neto ($valuationLabel): ${Formatters.formatMoney(cuadreEval.netBalanceCents, sym, includeSign = true)}\n\n"
+            }) +
+              serverInconsistencies.joinToString("\n") { "• $it" } +
+              "\n\n¿Deseas registrar el cierre contable de ${audit.storeName}?"
           )
         },
         confirmButton = {
@@ -2225,8 +2208,9 @@ private fun ServerShiftClosingScreen(
               val invMap = audit.inventory.associate { line ->
                 line.productId to (Formatters.parseQuantity(physicalInputs[line.productId].orEmpty()) ?: line.expectedQuantity)
               }
+              val persistedNotes = mergeShiftNotesWithInconsistencies(auditNotes, serverInconsistencies, cuadreEval, sym)
               showFinalConfirm = false
-              onFinalizeShiftCount(audit.shift.id, parsedCash, parsedTransfer, invMap, auditNotes.trim()) {
+              onFinalizeShiftCount(audit.shift.id, parsedCash, parsedTransfer, invMap, persistedNotes) {
                 completedAuditResult = Triple(audit, parsedCash to parsedTransfer, invMap)
                 selectedAudit = null
               }

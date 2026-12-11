@@ -9,6 +9,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -27,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -82,11 +84,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -1361,29 +1366,64 @@ private fun NewPurchaseDialog(
                 Text("Nuevo producto", maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
               }
 
-              OutlinedTextField(
-                value = productSearch,
-                onValueChange = {
-                  productSearch = it
-                  showCatalogPicker = true
-                },
-                label = { Text("Buscar producto (nombre o código)") },
-                placeholder = { Text("Escribe, escanea o usa pistola...") },
-                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-                trailingIcon = {
-                  Row(verticalAlignment = Alignment.CenterVertically) {
-                    ClearTextButton(value = productSearch, onClear = { productSearch = "" })
-                    IconButton(
-                      onClick = { showCameraScanner = true },
-                      modifier = Modifier.testTag("purchase_scan_barcode_button"),
-                    ) {
-                      Icon(Icons.Outlined.QrCodeScanner, contentDescription = "Escanear código con cámara")
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, nexo.cardBorder),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Outlined.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                  )
+                  Box(
+                    modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+                    contentAlignment = Alignment.CenterStart,
+                  ) {
+                    if (productSearch.isEmpty()) {
+                      Text(
+                        text = "Buscar o escanear producto...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
                     }
+                    BasicTextField(
+                      value = productSearch,
+                      onValueChange = {
+                        productSearch = it
+                        showCatalogPicker = true
+                      },
+                      singleLine = true,
+                      textStyle = TextStyle(
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 13.sp,
+                      ),
+                      cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                      modifier = Modifier.fillMaxWidth().testTag("purchase_product_search"),
+                    )
                   }
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("purchase_product_search"),
-              )
+                  ClearTextButton(value = productSearch, onClear = { productSearch = "" })
+                  IconButton(
+                    onClick = { showCameraScanner = true },
+                    modifier = Modifier.size(40.dp).minimumInteractiveComponentSize().testTag("purchase_scan_barcode_button"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Outlined.QrCodeScanner,
+                      contentDescription = "Escanear código con cámara",
+                      modifier = Modifier.size(18.dp),
+                    )
+                  }
+                }
+              }
             }
           }
 

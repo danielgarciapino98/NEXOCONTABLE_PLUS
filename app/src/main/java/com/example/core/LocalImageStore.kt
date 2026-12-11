@@ -33,62 +33,35 @@ class LocalImageStore(private val context: Context) {
   }
 
   /**
-   * Copies and optimizes a product photo locally into app internal filesDir.
+   * Copies, auto-orients (EXIF), and optimizes a product photo locally into app internal filesDir
+   * using the same compact 512px JPEG profile as user avatars for reliable LAN sync.
    */
   suspend fun saveProductImageFromUri(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
     runCatching {
-      val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        ?: error("No se pudo leer la imagen seleccionada.")
-      val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        ?: error("Formato de imagen no compatible.")
-
-      val maxSide = 960
-      val scaled = if (decoded.width > maxSide || decoded.height > maxSide) {
-        val ratio = minOf(maxSide.toFloat() / decoded.width, maxSide.toFloat() / decoded.height)
-        Bitmap.createScaledBitmap(
-          decoded,
-          (decoded.width * ratio).toInt().coerceAtLeast(1),
-          (decoded.height * ratio).toInt().coerceAtLeast(1),
-          true,
-        )
-      } else {
-        decoded
-      }
-
+      val scaled = decodeEditableBitmapFromUri(uri, maxDim = 512).getOrThrow()
       val outFile = File(productDir, "prod_${UUID.randomUUID()}.jpg")
-      FileOutputStream(outFile).use { fos ->
-        scaled.compress(Bitmap.CompressFormat.JPEG, 84, fos)
+      try {
+        FileOutputStream(outFile).use { fos ->
+          scaled.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+        }
+      } finally {
+        scaled.recycle()
       }
-      if (scaled !== decoded) scaled.recycle()
-      decoded.recycle()
       outFile.absolutePath
     }
   }
 
   suspend fun saveProductImageFromFile(tempFile: File): Result<String> = withContext(Dispatchers.IO) {
     runCatching {
-      val bytes = tempFile.readBytes()
-      val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        ?: error("No se pudo procesar la fotografía tomada.")
-      val maxSide = 960
-      val scaled = if (decoded.width > maxSide || decoded.height > maxSide) {
-        val ratio = minOf(maxSide.toFloat() / decoded.width, maxSide.toFloat() / decoded.height)
-        Bitmap.createScaledBitmap(
-          decoded,
-          (decoded.width * ratio).toInt().coerceAtLeast(1),
-          (decoded.height * ratio).toInt().coerceAtLeast(1),
-          true,
-        )
-      } else {
-        decoded
-      }
+      val scaled = decodeEditableBitmapFromFile(tempFile, maxDim = 512).getOrThrow()
       val outFile = File(productDir, "prod_${UUID.randomUUID()}.jpg")
-      FileOutputStream(outFile).use { fos ->
-        scaled.compress(Bitmap.CompressFormat.JPEG, 84, fos)
+      try {
+        FileOutputStream(outFile).use { fos ->
+          scaled.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+        }
+      } finally {
+        scaled.recycle()
       }
-      if (scaled !== decoded) scaled.recycle()
-      decoded.recycle()
-      tempFile.delete()
       outFile.absolutePath
     }
   }
@@ -161,7 +134,7 @@ class LocalImageStore(private val context: Context) {
 
   suspend fun saveCroppedProductBitmap(bitmap: Bitmap): Result<String> = withContext(Dispatchers.IO) {
     runCatching {
-      val maxSide = 960
+      val maxSide = 512
       val scaled = if (bitmap.width > maxSide || bitmap.height > maxSide) {
         val ratio = minOf(maxSide.toFloat() / bitmap.width, maxSide.toFloat() / bitmap.height)
         Bitmap.createScaledBitmap(
@@ -175,7 +148,7 @@ class LocalImageStore(private val context: Context) {
       }
       val outFile = File(productDir, "prod_${UUID.randomUUID()}.jpg")
       FileOutputStream(outFile).use { fos ->
-        scaled.compress(Bitmap.CompressFormat.JPEG, 85, fos)
+        scaled.compress(Bitmap.CompressFormat.JPEG, 82, fos)
       }
       if (scaled !== bitmap) scaled.recycle()
       outFile.absolutePath

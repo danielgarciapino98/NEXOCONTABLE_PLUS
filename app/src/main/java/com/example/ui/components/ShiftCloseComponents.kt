@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import com.example.core.Formatters
 import com.example.core.ShiftBalanceEvaluation
 import com.example.core.ShiftCuadreStatus
+import com.example.core.buildShiftInconsistencies
 import com.example.data.local.CashDenominationEntity
 import com.example.data.local.ExpenseCategory
 import com.example.data.local.PaymentMethod
@@ -161,12 +162,30 @@ fun CuadreResultBanner(
   valuationLabel: String,
   missingUnits: Double,
   excessUnits: Double,
+  registeredSalesCents: Long? = null,
+  countedTotalMoneyCents: Long? = null,
   modifier: Modifier = Modifier,
 ) {
   val nexo = LocalNexoColors.current
   val hasUnitDiff = missingUnits > 0.0001 || excessUnits > 0.0001
-  val isExact = evaluation.status == ShiftCuadreStatus.EXACT && !hasUnitDiff &&
-    abs(evaluation.moneyDiffCents) <= 1L && abs(evaluation.stockValueCents) <= 1L
+  val inconsistencies = remember(
+    evaluation.cashDiffCents,
+    evaluation.transferDiffCents,
+    missingUnits,
+    excessUnits,
+    evaluation.stockValueCents,
+    currencySymbol,
+  ) {
+    buildShiftInconsistencies(
+      cashDiffCents = evaluation.cashDiffCents,
+      transferDiffCents = evaluation.transferDiffCents,
+      missingUnits = missingUnits,
+      excessUnits = excessUnits,
+      stockValueCents = evaluation.stockValueCents,
+      currencySymbol = currencySymbol,
+    )
+  }
+  val isExact = evaluation.status == ShiftCuadreStatus.EXACT && inconsistencies.isEmpty()
   val isPhysicalCuadre = evaluation.status == ShiftCuadreStatus.COMPENSATED &&
     evaluation.isBalanced &&
     excessUnits <= 0.0001 &&
@@ -181,16 +200,28 @@ fun CuadreResultBanner(
     evaluation.netBalanceCents < 0L -> nexo.loss
     else -> nexo.warning
   }
+  val unregisteredMissingSalesCents = if (
+    evaluation.isStockEvaluatedAtSalePrice &&
+    excessUnits <= 0.0001 &&
+    missingUnits > 0.0001 &&
+    evaluation.stockValueCents < 0L
+  ) {
+    -evaluation.stockValueCents
+  } else {
+    0L
+  }
+  val recalculatedSalesCents = registeredSalesCents?.let { it + unregisteredMissingSalesCents }
   Card(
     shape = MaterialTheme.shapes.small,
     colors = CardDefaults.cardColors(containerColor = containerColor),
     border = BorderStroke(1.dp, accentColor.copy(alpha = 0.55f)),
     modifier = modifier.fillMaxWidth().testTag("cuadre_result_banner"),
   ) {
-    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
       Text(
         text = when {
           isExact -> "CUADRE EXACTO"
+          isPhysicalCuadre && inconsistencies.isNotEmpty() -> "CUADRE NETO EN EQUILIBRIO (CON INCONSISTENCIAS)"
           isPhysicalCuadre -> "CUADRE POR CONTEO FÍSICO"
           evaluation.netBalanceCents < 0L -> "DESCUADRE: FALTANTE NETO ($valuationLabel)"
           evaluation.netBalanceCents > 0L -> "DESCUADRE: SOBRANTE NETO ($valuationLabel)"
@@ -200,6 +231,26 @@ fun CuadreResultBanner(
         fontWeight = FontWeight.Bold,
         color = accentColor,
       )
+      if (recalculatedSalesCents != null) {
+        Text(
+          text = if (unregisteredMissingSalesCents > 0L) {
+            "Venta esperada recalculada: ${Formatters.formatMoney(recalculatedSalesCents, currencySymbol)} " +
+              "(POS ${Formatters.formatMoney(registeredSalesCents, currencySymbol)} + faltante sin baja ${Formatters.formatMoney(unregisteredMissingSalesCents, currencySymbol)})"
+          } else {
+            "Venta esperada del turno: ${Formatters.formatMoney(recalculatedSalesCents, currencySymbol)}"
+          },
+          style = MaterialTheme.typography.bodySmall,
+          fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+      }
+      if (countedTotalMoneyCents != null) {
+        Text(
+          text = "Dinero contado total (Efectivo + Transf.): ${Formatters.formatMoney(countedTotalMoneyCents, currencySymbol)}",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+      }
       if (evaluation.reason.isNotBlank()) {
         Text(
           text = evaluation.reason,
@@ -207,15 +258,20 @@ fun CuadreResultBanner(
           color = MaterialTheme.colorScheme.onSurface,
         )
       }
-      if (hasUnitDiff) {
+      if (inconsistencies.isNotEmpty()) {
         Text(
-          text = if (isPhysicalCuadre) {
-            "Salida sin POS: ${Formatters.formatQuantity(missingUnits)} u. (${Formatters.formatMoney(-evaluation.stockValueCents, currencySymbol)}) • Dinero respaldo: ${Formatters.formatMoney(evaluation.moneyDiffCents, currencySymbol, includeSign = true)}"
-          } else {
-            "Mercancía: faltan ${Formatters.formatQuantity(missingUnits)} u. • sobran ${Formatters.formatQuantity(excessUnits)} u. (${Formatters.formatMoney(evaluation.stockValueCents, currencySymbol, includeSign = true)})"
-          },
-          style = MaterialTheme.typography.bodySmall,
+          text = "Inconsistencias registradas (${inconsistencies.size}):",
+          style = MaterialTheme.typography.labelSmall,
+          fontWeight = FontWeight.Bold,
+          color = if (isPhysicalCuadre) nexo.warning else accentColor,
         )
+        inconsistencies.forEach { inc ->
+          Text(
+            text = "• $inc",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+        }
       }
       Text(
         text = "Balance neto ($valuationLabel): ${Formatters.formatMoney(evaluation.netBalanceCents, currencySymbol, includeSign = true)}",
